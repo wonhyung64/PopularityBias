@@ -13,20 +13,27 @@ KUAIRAND_TIME_SPANS=(512 2048 8192)
 COMMON="--seed=$SEED --epochs=500 --recdim=128 --batch-size=32384 --contrast-size=16 --lr=0.001"
 ATTN="--depth=2 --max-seq-len=50 --dropout=0.2 --n-heads=1"
 
+DATASETS=(micro_video ml-1m kuairand)
+
+# dataset-specific backbone hyperparameters: sets `bsarec` and `time_spans`
+dataset_params() {
+    case $1 in
+        micro_video) bsarec="--alpha=0.7 --c=1"; time_spans=(512) ;;
+        ml-1m)       bsarec="--alpha=0.9 --c=5"; time_spans=(2048) ;;
+        kuairand)    bsarec="--alpha=0.9 --c=1"; time_spans=("${KUAIRAND_TIME_SPANS[@]}") ;;
+    esac
+}
+
 
 # Fills `experiments` with every proposed run. Step 2 trains them; step 3 passes tune_eta.py as $1
 # to evaluate exactly the same configurations from their checkpoints.
 proposed_experiments() {
     local cf=${1:-debiased_cf.py} seq=${1:-debiased_seq_rec.py} tisas=${1:-debiased_seq_rec_tisasrec.py}
-    local dataset bsarec time_span time_spans
+    local dataset time_span
 
     experiments=()
-    for dataset in micro_video ml-1m kuairand; do
-        case $dataset in
-            micro_video) bsarec="--alpha=0.7 --c=1"; time_spans=(512) ;;
-            ml-1m)       bsarec="--alpha=0.9 --c=5"; time_spans=(2048) ;;
-            kuairand)    bsarec="--alpha=0.9 --c=1"; time_spans=("${KUAIRAND_TIME_SPANS[@]}") ;;
-        esac
+    for dataset in "${DATASETS[@]}"; do
+        dataset_params $dataset
 
         experiments+=("./$cf --dataset=$dataset --model-name=mf $COMMON --tau=0.1")
         experiments+=("./$seq --dataset=$dataset --model-name=grurec $COMMON --depth=2 --tau=0.1")

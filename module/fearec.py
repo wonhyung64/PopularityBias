@@ -25,8 +25,8 @@ class FEARec(ResidualBase):
         seqs = seqs + self.pos_enc(hist_item_idx)
         seqs = self.emb_dropout(seqs)
         for layer_module in self.layer:
-            hidden_states = layer_module(seqs)
-        return hidden_states[:,-1,:]
+            seqs = layer_module(seqs)
+        return seqs[:, -1, :]
 
 
 class FEABlock(nn.Module):

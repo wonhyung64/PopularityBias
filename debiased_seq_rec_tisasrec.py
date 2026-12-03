@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from pathlib import Path
 from datetime import datetime
 from module.dataset import UserItemTime
+from module.event_history import ItemEventHistory
 from module.procedure import computeTopNAccuracy
 from module.debias import build_debias_model
 from module.model import score_pair, score_all, MODEL_REGISTRY
@@ -45,16 +46,9 @@ if wandb_login:
 
 
 #%%
-dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, 50, args.max_seq_len)
-
-if args.time_unit == "s":
-    pass
-elif args.time_unit == "m":
-    dataset.item_time_array = dataset.item_time_array / 60
-elif args.time_unit == "h":
-    dataset.item_time_array = dataset.item_time_array / 60 / 60
-elif args.time_unit == "d":
-    dataset.item_time_array = dataset.item_time_array / 60 / 60 / 24
+dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, args.max_seq_len)
+# past events of any item at any query time, for the Hawkes intensity
+history = ItemEventHistory(dataset.user_interactions, dataset.m_item, args.pop_hist_len, args.device)
 
 mini_batch = args.batch_size // args.contrast_size
 batch_num = dataset.trainDataSize // mini_batch + 1
@@ -98,7 +92,7 @@ hawkes_optimizer = torch.optim.Adam(
 
 
 save_dir = Path(args.save_path)
-pattern = f"proposed_{args.model_name}_tau{args.tau}_ts{args.time_span}_e???_seed{args.seed}.pt"
+pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_ts{args.time_span}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -111,7 +105,7 @@ if len(matched_files) > 0:
 
 
 #%%
-dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
+dataset.get_pair_item_uniform(k=args.contrast_size-1)
 snapshot = make_prior_snapshot(model)
 hot_negs = sample_epoch_negatives(
     snapshot=snapshot,
@@ -162,22 +156,13 @@ while epoch < args.epochs:
         cold_neg_item = torch.tensor(dataset.cold_neg_item_list[cold_sample_idx], dtype=torch.long, device=args.device)
         neg_item = torch.cat([cold_neg_item, hot_neg_item], dim=0)
 
-        hot_pos_time = torch.Tensor(dataset.hot_event_time_list[hot_sample_idx]).reshape(-1, 1, 1).to(args.device)
-        cold_pos_time = torch.Tensor(dataset.cold_event_time_list[cold_sample_idx]).reshape(-1, 1, 1).to(args.device)
-        pos_time = torch.cat([cold_pos_time, hot_pos_time], dim=0)
-
-        hot_pos_time_all = torch.Tensor(dataset.hot_pos_time_all[hot_sample_idx]).to(args.device)
-        cold_pos_time_all = torch.Tensor(dataset.cold_pos_time_all[cold_sample_idx]).to(args.device)
-        pos_time_all = torch.cat([cold_pos_time_all, hot_pos_time_all], dim=0)
-
-        hot_neg_time_all = torch.Tensor(dataset.hot_neg_time_all[hot_sample_idx]).to(args.device)
-        cold_neg_time_all = torch.Tensor(dataset.cold_neg_time_all[cold_sample_idx]).to(args.device)
-        neg_time_all = torch.cat([cold_neg_time_all, hot_neg_time_all], dim=0)
+        # time since each past event of every item in the batch, seen from the positive's event time
+        pos_time = np.concatenate([dataset.cold_event_time_list[cold_sample_idx], dataset.hot_event_time_list[hot_sample_idx]])
 
         batch_items = torch.concat([pos_item.unsqueeze(-1), neg_item], -1).reshape(pos_item.shape[0], -1)
-        batch_time_all = torch.concat([pos_time_all.unsqueeze(1), neg_time_all], 1)
+        batch_time_delta, batch_time_mask = history.elapsed(batch_items, pos_time[:, None])
 
-        logits = model.prior(batch_items, pos_time, batch_time_all)
+        logits = model.prior(batch_items, batch_time_delta, batch_time_mask)
         log_logits = torch.log(logits + 1e-9)
         item_loss = -nn.functional.log_softmax(log_logits, dim=-1)[:, 0].mean()
         epoch_item_loss += item_loss.item()
@@ -186,7 +171,7 @@ while epoch < args.epochs:
         item_loss.backward()
         hawkes_optimizer.step()
 
-        dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
+        dataset.get_pair_item_uniform(k=args.contrast_size-1)
 
 
 
@@ -200,7 +185,7 @@ while epoch < args.epochs:
             "utility_optimizer_state_dict": utility_optimizer.state_dict(),
             "hawkes_optimizer_state_dict": hawkes_optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
@@ -228,16 +213,13 @@ if epoch % args.evaluate_interval == 0:
         with torch.no_grad():
             resid = score_all(model, hist_item_t, hist_time_t).squeeze(0)
 
-        pos_time_t = torch.tensor([pos_time_val], dtype=torch.float32).to(args.device)
         item_logits_list = []
         for idx2 in range(dataset.m_item // args.batch_size + 1):
             item_idx = all_item_idxs[idx2 * args.batch_size: (idx2 + 1) * args.batch_size]
             if len(item_idx) == 0:
                 continue
 
-            batch_time_all = torch.tensor(dataset.item_time_array[item_idx], dtype=torch.float32).to(args.device)
-            batch_time_mask = batch_time_all < pos_time_t
-            batch_time_delta = (pos_time_t - batch_time_all).clamp(min=0.0)
+            batch_time_delta, batch_time_mask = history.elapsed(item_idx, pos_time_val)
             time_intensity = (torch.exp(-beta * batch_time_delta) * batch_time_mask).sum(-1, keepdim=True)
             logits = (mu[item_idx] + alpha[item_idx] * time_intensity.squeeze(-1)).flatten()
             item_logits_list.append(logits)
@@ -279,16 +261,13 @@ for (user, item), pos_time_val in dataset.test_user_item_time.items():
     with torch.no_grad():
         resid = score_all(model, hist_item_t, hist_time_t).squeeze(0)
 
-    pos_time_t = torch.tensor([pos_time_val], dtype=torch.float32).to(args.device)
     item_logits_list = []
     for idx2 in range(dataset.m_item // args.batch_size + 1):
         item_idx = all_item_idxs[idx2 * args.batch_size: (idx2 + 1) * args.batch_size]
         if len(item_idx) == 0:
             continue
 
-        batch_time_all = torch.tensor(dataset.item_time_array[item_idx], dtype=torch.float32).to(args.device)
-        batch_time_mask = batch_time_all < pos_time_t
-        batch_time_delta = (pos_time_t - batch_time_all).clamp(min=0.0)
+        batch_time_delta, batch_time_mask = history.elapsed(item_idx, pos_time_val)
         time_intensity = (torch.exp(-beta * batch_time_delta) * batch_time_mask).sum(-1, keepdim=True)
         logits = (mu[item_idx] + alpha[item_idx] * time_intensity.squeeze(-1)).flatten()
         item_logits_list.append(logits)
@@ -344,16 +323,13 @@ if args.debiased_eval == "true":
             with torch.no_grad():
                 resid = score_all(model, hist_item_t, hist_time_t).squeeze(0)
 
-            pos_time_t = torch.tensor([pos_time_val], dtype=torch.float32).to(args.device)
             item_logits_list = []
             for idx2 in range(dataset.m_item // args.batch_size + 1):
                 item_idx = all_item_idxs[idx2 * args.batch_size: (idx2 + 1) * args.batch_size]
                 if len(item_idx) == 0:
                     continue
 
-                batch_time_all = torch.tensor(dataset.item_time_array[item_idx], dtype=torch.float32).to(args.device)
-                batch_time_mask = batch_time_all < pos_time_t
-                batch_time_delta = (pos_time_t - batch_time_all).clamp(min=0.0)
+                batch_time_delta, batch_time_mask = history.elapsed(item_idx, pos_time_val)
                 time_intensity = (torch.exp(-beta * batch_time_delta) * batch_time_mask).sum(-1, keepdim=True)
                 logits = (mu[item_idx] + alpha[item_idx] * time_intensity.squeeze(-1)).flatten()
                 item_logits_list.append(logits)

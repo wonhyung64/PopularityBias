@@ -44,7 +44,7 @@ if wandb_login:
 
 
 #%%
-dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, 50, args.max_seq_len)
+dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, args.max_seq_len)
 
 mini_batch = args.batch_size // args.contrast_size
 batch_num = dataset.trainDataSize // mini_batch + 1
@@ -79,7 +79,10 @@ else:
 optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.decay)
 
 save_dir = Path(args.save_path)
-pattern = f"backbone_{args.model_name}_e???_seed{args.seed}.pt"
+# BSARec/FEARec checkpoints saved before their layers were stacked correctly have the same parameter
+# names, so the fixed versions use a different file name to never resume from them
+ckpt_name = f"{args.model_name}_fixed" if args.model_name in ("bsarec", "fearec") else args.model_name
+pattern = f"backbone_{ckpt_name}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -91,7 +94,7 @@ if len(matched_files) > 0:
 
 
 #%%
-dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
+dataset.get_pair_item_uniform(k=args.contrast_size-1)
 
 while epoch < args.epochs:
     epoch += 1
@@ -134,12 +137,12 @@ while epoch < args.epochs:
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/backbone_{args.model_name}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/backbone_{ckpt_name}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
         print("Reset uniform negative users")
-        dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
+        dataset.get_pair_item_uniform(k=args.contrast_size-1)
 
 
     if epoch % args.evaluate_interval == 0:

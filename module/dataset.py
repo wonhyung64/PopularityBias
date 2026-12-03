@@ -5,8 +5,8 @@ from torch.utils.data import Dataset
 
 class UserItemTime(Dataset):
     # loads the chronologically-split interaction dicts and derives everything the
-    # training loop needs: hot/cold splits, per-item event-time arrays, and history sequences
-    def __init__(self, data_path, dataset, time_unit, time_len, seq_len):
+    # training loop needs: hot/cold splits and history sequences
+    def __init__(self, data_path, dataset, time_unit, seq_len):
         path = f"{data_path}/{dataset}"
         self.time_unit = time_unit
 
@@ -39,7 +39,6 @@ class UserItemTime(Dataset):
         self.train_user_item_time = self.set_to_pair(self.train_dict, self.time_dict, self.time_unit)
         self.valid_user_item_time = self.set_to_pair(self.valid_dict, self.time_dict, self.time_unit)
         self.test_user_item_time = self.set_to_pair(self.test_dict, self.time_dict, self.time_unit)
-        self.item_time_array = self.time_dict_to_array(self.time_dict, time_len)
         self.user_interactions = self.build_user_interactions(self.time_dict, self.time_unit)
         self.split_train_hot_n_cold()
         self.train_hist_item_list, self.train_hist_time_list = self.build_histories(self.train_hot_events, seq_len)
@@ -102,52 +101,6 @@ class UserItemTime(Dataset):
         return posItems
 
 
-    def time_dict_to_array(self, time_dict:dict, time_len:int=0) -> dict:
-        """Observed times to numpy array.
-
-        Args:
-            time_dict (dict): Observed times
-            time_len (int, optional): Number of recent time. Defaults to 0.
-
-        Returns:
-            numpy.ndarray: Interaction times for each item.
-        """
-        item_time_dict = {}
-        for _, user_dict in time_dict.items():
-            for item_idx, times in user_dict.items():
-                try:
-                    assert item_time_dict[item_idx]
-                except:
-                    item_time_dict[item_idx] = []
-                item_time_dict[item_idx].append(times)
-
-        # sort each item's event times and pad to a common length, right-aligned
-        item_time_array = []
-        max_time = 0.
-        max_time_len = 0
-        for i in range(max(item_time_dict.keys())+1):
-            try:
-                times = np.array(item_time_dict[i])
-                max_time = max(np.max(times), max_time)
-            except:
-                times = np.array([])
-            times.sort()
-            item_time_array.append(times)
-            max_time_len = max(max_time_len, len(times))
-
-        if time_len == 0:
-            time_len = max_time_len
-
-        # keep only the most recent `time_len` events per item, pad short histories with max_time
-        for i in range(max(item_time_dict.keys())+1):
-            time_array = item_time_array[i]
-            item_time_array[i] = np.pad(time_array[-time_len:], (0, time_len - len(time_array[-time_len:])), "constant", constant_values=max_time)
-
-        item_time_array = np.stack(item_time_array, 0)
-
-        return item_time_array
-
-
     def build_user_interactions(self, time_dict:dict, time_unit:str) -> dict:
         """{user: {item: timestamp}} to {user: [(norm_time, item)]}
 
@@ -200,13 +153,13 @@ class UserItemTime(Dataset):
         self.train_hot_events.sort(key=lambda x: x[2])
         self.hot_user_list = np.array([u for (u, v, t) in self.train_hot_events], dtype=np.int64)
         self.hot_item_list = np.array([v for (u, v, t) in self.train_hot_events], dtype=np.int64)
-        self.hot_event_time_list = np.array([t for (u, v, t) in self.train_hot_events], dtype=np.float32)
+        self.hot_event_time_list = np.array([t for (u, v, t) in self.train_hot_events], dtype=np.float64)
         self.hotDataSize = len(self.train_hot_events)
 
         self.train_cold_events.sort(key=lambda x: x[2])
         self.cold_user_list = np.array([u for (u, v, t) in self.train_cold_events], dtype=np.int64)
         self.cold_item_list = np.array([v for (u, v, t) in self.train_cold_events], dtype=np.int64)
-        self.cold_event_time_list = np.array([t for (u, v, t) in self.train_cold_events], dtype=np.float32)
+        self.cold_event_time_list = np.array([t for (u, v, t) in self.train_cold_events], dtype=np.float64)
         self.coldDataSize = len(self.train_cold_events)
 
         self.trainDataSize = self.hotDataSize + self.coldDataSize
@@ -239,7 +192,7 @@ class UserItemTime(Dataset):
         self.pos_user_list = pos_user
         self.neg_user_list = neg_user
 
-    def get_pair_item_uniform(self, k=1, w_time=False):
+    def get_pair_item_uniform(self, k=1):
         # uniform negative items for hot and cold events, used both as the uniform-sampling
         # baseline and for the Hawkes popularity loss's negative set
         hot_pos_item = self.hot_item_list.astype(np.int64)
@@ -255,13 +208,6 @@ class UserItemTime(Dataset):
         cold_neg_item += (cold_neg_item >= cold_pos_item[:, None])
         self.cold_pos_item_list = cold_pos_item
         self.cold_neg_item_list = cold_neg_item
-        if w_time:
-            # event-time histories for the sampled pos/neg items, needed by model.prior() to
-            # evaluate the Hawkes intensity at each interaction time
-            self.hot_pos_time_all = self.item_time_array[hot_pos_item]
-            self.hot_neg_time_all = self.item_time_array[hot_neg_item]
-            self.cold_pos_time_all = self.item_time_array[cold_pos_item]
-            self.cold_neg_time_all = self.item_time_array[cold_neg_item]
 
 
 
