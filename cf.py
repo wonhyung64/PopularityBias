@@ -44,7 +44,7 @@ if wandb_login:
 
 
 #%%
-dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, 50, args.max_seq_len)
+dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, args.max_seq_len)
 
 mini_batch = args.batch_size // args.contrast_size
 batch_num = dataset.trainDataSize // mini_batch + 1
@@ -76,7 +76,7 @@ if len(matched_files) > 0:
 
 
 #%%
-dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
+dataset.get_pair_item_uniform(k=args.contrast_size-1)
 
 while epoch < args.epochs:
     epoch += 1
@@ -135,7 +135,7 @@ while epoch < args.epochs:
 
     if epoch % args.pair_reset_interval == 0:
         print("Reset uniform negative users")
-        dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
+        dataset.get_pair_item_uniform(k=args.contrast_size-1)
 
 
     if epoch % args.evaluate_interval == 0:

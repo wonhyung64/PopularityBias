@@ -46,6 +46,8 @@ def parse_args():
     # tau: contrastive temperature, eta: inference-time popularity calibration weight
     parser.add_argument('--tau', type=float, default=0.1)
     parser.add_argument('--eta', type=float, default=0.5)
+    # number of most recent past events per item that enter the Hawkes intensity
+    parser.add_argument('--pop-hist-len', type=int, default=1000)
 
 
     if hasattr(sys, "ps1"):

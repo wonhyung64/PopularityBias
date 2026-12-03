@@ -25,8 +25,8 @@ class BSARec(ResidualBase):
         seqs = seqs + self.pos_enc(hist_item_idx)
         seqs = self.emb_dropout(seqs)
         for layer_module in self.layer:
-            hidden_states = layer_module(seqs)
-        return hidden_states[:, -1, :]
+            seqs = layer_module(seqs)
+        return seqs[:, -1, :]
 
 
 class BSARecBlock(nn.Module):
@@ -45,7 +45,8 @@ class BSARecLayer(nn.Module):
     def __init__(self, dropout_rate, embedding_k, n_heads, c, alpha):
         super(BSARecLayer, self).__init__()
         self.filter_layer = FrequencyLayer(dropout_rate, embedding_k, c)
-        self.attention_layer = nn.MultiheadAttention(embedding_k, n_heads, dropout_rate)
+        # inputs are [batch, seq_len, hidden]: attend over the sequence, not across users
+        self.attention_layer = nn.MultiheadAttention(embedding_k, n_heads, dropout_rate, batch_first=True)
         self.alpha = alpha
 
     def forward(self, input_tensor):

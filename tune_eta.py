@@ -9,6 +9,7 @@ import torch
 import inspect
 from datetime import datetime
 from module.dataset import UserItemTime
+from module.event_history import ItemEventHistory
 from module.procedure import computeTopNAccuracy
 from module.debias import build_debias_model
 from module.model import score_all, MODEL_REGISTRY
@@ -25,7 +26,7 @@ set_seed(args.seed)
 args.device = set_device(args.device)
 is_tisasrec = args.model_name == "tisasrec"
 
-run_tag = f"{args.model_name}_tau{args.tau}" + (f"_ts{args.time_span}" if is_tisasrec else "")
+run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}" + (f"_ts{args.time_span}" if is_tisasrec else "")
 weight_file = f"{args.weights_path}/{args.dataset}/proposed_{run_tag}_e{args.epochs}_seed{args.seed}.pt"
 # fails here if step 2 has not finished for this configuration
 checkpoint = torch.load(weight_file, map_location=args.device)
@@ -52,9 +53,9 @@ if wandb_login:
 
 
 #%%
-dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, 50, args.max_seq_len)
-unit_seconds = {"s": 1, "m": 60, "h": 60 * 60, "d": 60 * 60 * 24}[args.time_unit]
-item_time_array = torch.tensor(dataset.item_time_array / unit_seconds, dtype=torch.float32, device=args.device)
+dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, args.max_seq_len)
+history = ItemEventHistory(dataset.user_interactions, dataset.m_item, args.pop_hist_len, args.device)
+all_items = torch.arange(dataset.m_item, device=args.device)
 
 model_kwargs = {}
 if is_tisasrec:
@@ -95,9 +96,7 @@ def rank_all_etas(user_item_time):
         resid = score_all(model, hist_item_t, additional_feat).squeeze(0)
 
         # per-item Hawkes log-probability at the query time, as in the training scripts
-        pos_time_t = torch.tensor([pos_time_val], dtype=torch.float32, device=args.device)
-        time_mask = item_time_array < pos_time_t
-        time_delta = (pos_time_t - item_time_array).clamp(min=0.0)
+        time_delta, time_mask = history.elapsed(all_items, pos_time_val)
         item_logits = mu + alpha * (torch.exp(-beta * time_delta) * time_mask).sum(-1)
         item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
 

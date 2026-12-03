@@ -62,14 +62,12 @@ def build_debias_model(model_class):
             beta = self.current_beta()
             return mu, alpha, beta
 
-        def prior(self, batch_items, pos_time, batch_time_all):
+        def prior(self, batch_items, time_delta, time_mask):
             # Hawkes intensity lambda_v(t) = mu_v + alpha_v * sum_j exp(-beta * (t - t_j)) over past events t_j < t
+            # (time_delta, time_mask come from ItemEventHistory.elapsed)
             item_vec = self.p_item_embedding(batch_items)
             beta = self.current_beta()
-            query = pos_time.view(-1, 1, 1)
-            mask = batch_time_all < query
-            delta = (query - batch_time_all).clamp(min=0.0)
-            h = (torch.exp(-beta * delta) * mask).sum(dim=-1)
+            h = (torch.exp(-beta * time_delta) * time_mask).sum(dim=-1)
             mB, C = h.shape
             mu = self.softplus(self.base_net(item_vec)).reshape(mB, C) + 1e-8
             alpha = self.softplus(self.excitation_net(item_vec)).reshape(mB, C) + 1e-8
