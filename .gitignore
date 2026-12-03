@@ -21,3 +21,8 @@ bin-release/
 __pycache__
 .DS_Store
 .claude
+/wandb/
+wandb_key.txt
+/logs/
+/results/
+runner_*.sh

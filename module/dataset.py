@@ -11,6 +11,7 @@ class UserItemTime(Dataset):
         self.time_unit = time_unit
 
         self.time_dict = np.load(f'{path}/interaction_time_dict.npy', allow_pickle=True).item()
+        self.time_dict = self.to_seconds(self.time_dict)
         self.train_dict = np.load(f'{path}/training_dict.npy', allow_pickle=True).item()
         self.valid_dict = np.load(f'{path}/validation_dict.npy', allow_pickle=True).item()
         self.test_dict = np.load(f'{path}/testing_dict.npy', allow_pickle=True).item()
@@ -42,6 +43,16 @@ class UserItemTime(Dataset):
         self.user_interactions = self.build_user_interactions(self.time_dict, self.time_unit)
         self.split_train_hot_n_cold()
         self.train_hist_item_list, self.train_hist_time_list = self.build_histories(self.train_hot_events, seq_len)
+
+
+    @staticmethod
+    def to_seconds(time_dict):
+        # KuaiRand stores unix timestamps in milliseconds, the other datasets in seconds;
+        # everything downstream assumes seconds (unix seconds stay far below 1e11)
+        max_time = max(t for item_time in time_dict.values() for t in item_time.values())
+        if max_time < 1e11:
+            return time_dict
+        return {u: {i: t / 1000 for i, t in item_time.items()} for u, item_time in time_dict.items()}
 
 
     def load_set(self, set_dict):

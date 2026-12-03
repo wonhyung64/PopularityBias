@@ -2,15 +2,18 @@
 # Same uniform-negative baseline as seq_rec.py, specialized for TiSASRec since it takes
 # discretized history timestamps instead of a plain user id.
 import os
+import wandb
 import torch
+import inspect
 import numpy as np
 import torch.nn.functional as F
 from torch import optim
 from pathlib import Path
+from datetime import datetime
 from module.tisasrec import TiSASRec
 from module.dataset import UserItemTime
 from module.procedure import computeTopNAccuracy
-from module.utils import parse_args, set_seed, set_device, get_epoch
+from module.utils import parse_args, set_seed, set_device, get_epoch, WANDB_PROJECT
 
 
 #%%
@@ -19,6 +22,24 @@ set_seed(args.seed)
 args.device = set_device(args.device)
 args.save_path = f"{args.weights_path}/{args.dataset}"
 os.makedirs(args.save_path, exist_ok=True)
+
+
+wandb_login = False
+file_dir = inspect.getfile(inspect.currentframe())
+file_name = file_dir.split("/")[-1]
+if file_name.endswith(".py"):
+    try:
+        wandb_login = wandb.login(key=open(f"{args.cred_path}/wandb_key.txt", 'r').readline())
+    except Exception as e:
+        print(f"wandb logging disabled: {type(e).__name__}")
+        wandb_login = False
+
+
+if wandb_login:
+    expt_num = f'{datetime.now().strftime("%y%m%d_%H%M%S_%f")}'
+    args.expt_name = f"{file_name.split('.')[-2]}_{args.model_name}_{expt_num}"
+    wandb_var = wandb.init(project=WANDB_PROJECT, config=vars(args))
+    wandb.run.name = args.expt_name
 
 
 #%%
@@ -50,7 +71,7 @@ model = TiSASRec(
 optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.decay)
 
 save_dir = Path(args.save_path)
-pattern = f"backbone_{args.model_name}_e???_seed{args.seed}.pt"
+pattern = f"backbone_{args.model_name}_ts{args.time_span}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -106,7 +127,7 @@ while epoch < args.epochs:
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/backbone_{args.model_name}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/backbone_{args.model_name}_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
@@ -141,6 +162,15 @@ while epoch < args.epochs:
         print(dict(zip([f"valid_ndcg_{k}" for k in args.topks], valid_results[2])))
         print(dict(zip([f"valid_mrr_{k}" for k in args.topks], valid_results[3])))
 
+        if wandb_login:
+            wandb_var.log({
+                "train_ldr": epoch_user_loss / batch_num,
+            })
+            wandb_var.log(dict(zip([f"valid_precision_{k}" for k in args.topks], valid_results[0])))
+            wandb_var.log(dict(zip([f"valid_recall_{k}" for k in args.topks], valid_results[1])))
+            wandb_var.log(dict(zip([f"valid_ndcg_{k}" for k in args.topks], valid_results[2])))
+            wandb_var.log(dict(zip([f"valid_mrr_{k}" for k in args.topks], valid_results[3])))
+
 
 pred_list, gt_list = [], []
 model.eval()
@@ -166,3 +196,13 @@ print(dict(zip([f"test_precision_{k}" for k in args.topks], test_results[0])))
 print(dict(zip([f"test_recall_{k}" for k in args.topks], test_results[1])))
 print(dict(zip([f"test_ndcg_{k}" for k in args.topks], test_results[2])))
 print(dict(zip([f"test_mrr_{k}" for k in args.topks], test_results[3])))
+
+if wandb_login:
+    wandb_var.log(dict(zip([f"test_precision_{k}" for k in args.topks], test_results[0])))
+    wandb_var.log(dict(zip([f"test_recall_{k}" for k in args.topks], test_results[1])))
+    wandb_var.log(dict(zip([f"test_ndcg_{k}" for k in args.topks], test_results[2])))
+    wandb_var.log(dict(zip([f"test_mrr_{k}" for k in args.topks], test_results[3])))
+
+
+if wandb_login:
+    wandb_var.finish()

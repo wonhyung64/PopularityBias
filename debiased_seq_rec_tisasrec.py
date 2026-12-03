@@ -2,16 +2,19 @@
 # Proposed framework specialized for TiSASRec, mirroring debiased_seq_rec.py but passing
 # discretized history timestamps into encode_user/score_pair/score_all instead of a user id.
 import os
+import wandb
 import torch
+import inspect
 import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
 from pathlib import Path
+from datetime import datetime
 from module.dataset import UserItemTime
 from module.procedure import computeTopNAccuracy
 from module.debias import build_debias_model
 from module.model import score_pair, score_all, MODEL_REGISTRY
-from module.utils import parse_args, set_seed, set_device, get_epoch
+from module.utils import parse_args, set_seed, set_device, get_epoch, WANDB_PROJECT
 from module.sampler import make_prior_snapshot, sample_epoch_negatives
 
 
@@ -21,6 +24,24 @@ set_seed(args.seed)
 args.device = set_device(args.device)
 args.save_path = f"{args.weights_path}/{args.dataset}"
 os.makedirs(args.save_path, exist_ok=True)
+
+
+wandb_login = False
+file_dir = inspect.getfile(inspect.currentframe())
+file_name = file_dir.split("/")[-1]
+if file_name.endswith(".py"):
+    try:
+        wandb_login = wandb.login(key=open(f"{args.cred_path}/wandb_key.txt", 'r').readline())
+    except Exception as e:
+        print(f"wandb logging disabled: {type(e).__name__}")
+        wandb_login = False
+
+
+if wandb_login:
+    expt_num = f'{datetime.now().strftime("%y%m%d_%H%M%S_%f")}'
+    args.expt_name = f"{file_name.split('.')[-2]}_{args.model_name}_{expt_num}"
+    wandb_var = wandb.init(project=WANDB_PROJECT, config=vars(args))
+    wandb.run.name = args.expt_name
 
 
 #%%
@@ -63,21 +84,28 @@ model = debiased_class(
     ).to(args.device)
 
 
-optimizer = torch.optim.Adam(
-    model.parameters(),
+# the two objectives share no parameters, so each one gets its own optimizer
+utility_optimizer = torch.optim.Adam(
+    model.utility_parameters(),
+    lr=args.lr,
+    weight_decay=args.decay,
+)
+hawkes_optimizer = torch.optim.Adam(
+    model.hawkes_parameters(),
     lr=args.lr,
     weight_decay=args.decay,
 )
 
 
 save_dir = Path(args.save_path)
-pattern = f"proposed_{args.model_name}_gamma{args.gamma}_e???_seed{args.seed}.pt"
+pattern = f"proposed_{args.model_name}_tau{args.tau}_ts{args.time_span}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
     checkpoint = torch.load(recent_file, map_location=args.device)
     model.load_state_dict(checkpoint["model_state_dict"])
-    optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+    utility_optimizer.load_state_dict(checkpoint["utility_optimizer_state_dict"])
+    hawkes_optimizer.load_state_dict(checkpoint["hawkes_optimizer_state_dict"])
     epoch = checkpoint["epoch"]
     print("MODEL LOADED!")
 
@@ -117,8 +145,12 @@ while epoch < args.epochs:
         hot_neg_item = torch.tensor(hot_negs[hot_sample_idx], dtype=torch.long, device=args.device)
         pos_score = score_pair(model, hot_pos_item, anchor_hist_items, anchor_hist_times)
         neg_score = score_pair(model, hot_neg_item, anchor_hist_items, anchor_hist_times)
-        user_loss += -(F.logsigmoid(pos_score) + F.logsigmoid(-neg_score).sum(-1, keepdim=True)).mean() * args.gamma
+        user_loss += -(F.logsigmoid(pos_score) + F.logsigmoid(-neg_score).sum(-1, keepdim=True)).mean()
         epoch_user_loss += user_loss.item()
+
+        utility_optimizer.zero_grad()
+        user_loss.backward()
+        utility_optimizer.step()
 
 
         """ITEM"""
@@ -147,16 +179,15 @@ while epoch < args.epochs:
 
         logits = model.prior(batch_items, pos_time, batch_time_all)
         log_logits = torch.log(logits + 1e-9)
-        item_loss = -nn.functional.log_softmax(log_logits, dim=-1)[:, 0].mean() * (1-args.gamma)
+        item_loss = -nn.functional.log_softmax(log_logits, dim=-1)[:, 0].mean()
         epoch_item_loss += item_loss.item()
+
+        hawkes_optimizer.zero_grad()
+        item_loss.backward()
+        hawkes_optimizer.step()
 
         dataset.get_pair_item_uniform(k=args.contrast_size-1, w_time=True)
 
-
-        total_loss = item_loss + user_loss
-        optimizer.zero_grad()
-        total_loss.backward()
-        optimizer.step()
 
 
     print(f"[Epoch {epoch:>4d} Train Loss] user: {epoch_user_loss / batch_num:.4f} / item: {epoch_item_loss / batch_num:.4f}")
@@ -166,21 +197,21 @@ while epoch < args.epochs:
         torch.save({
             "epoch": epoch,
             "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
+            "utility_optimizer_state_dict": utility_optimizer.state_dict(),
+            "hawkes_optimizer_state_dict": hawkes_optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/proposed_{args.model_name}_gamma{args.gamma}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
-        if args.dr_anchor != "item":
-            print("Reset negative users")
-            snapshot = make_prior_snapshot(model)
-            hot_negs = sample_epoch_negatives(
-                snapshot=snapshot,
-                train_events=dataset.train_hot_events,
-                num_items=dataset.m_item,
-                num_negatives=args.contrast_size-1,
-            )
+        print("Reset negative users")
+        snapshot = make_prior_snapshot(model)
+        hot_negs = sample_epoch_negatives(
+            snapshot=snapshot,
+            train_events=dataset.train_hot_events,
+            num_items=dataset.m_item,
+            num_negatives=args.contrast_size-1,
+        )
 
 
 if epoch % args.evaluate_interval == 0:
@@ -192,7 +223,7 @@ if epoch % args.evaluate_interval == 0:
     for (user, item), pos_time_val in dataset.valid_user_item_time.items():
         hist_item_np, hist_time_np = dataset.build_histories(zip([user], [0], [pos_time_val]), args.max_seq_len)
         hist_item_t = torch.tensor(hist_item_np, dtype=torch.long, device=args.device)
-        hist_time_t = torch.tensor(hist_time_np * 24 * 60 * 60, dtype=torch.float, device=args.device)
+        hist_time_t = torch.tensor(hist_time_np * 24 * 60 * 60, dtype=torch.long, device=args.device)
 
         with torch.no_grad():
             resid = score_all(model, hist_item_t, hist_time_t).squeeze(0)
@@ -227,6 +258,12 @@ if epoch % args.evaluate_interval == 0:
     print(dict(zip([f"valid_recall_{k}_{epoch}" for k in args.topks], valid_results[1])))
     print(dict(zip([f"valid_ndcg_{k}_{epoch}" for k in args.topks], valid_results[2])))
     print(dict(zip([f"valid_mrr_{k}_{epoch}" for k in args.topks], valid_results[3])))
+
+    if wandb_login:
+        wandb_var.log(dict(zip([f"valid_precision_{k}_{epoch}" for k in args.topks], valid_results[0])))
+        wandb_var.log(dict(zip([f"valid_recall_{k}_{epoch}" for k in args.topks], valid_results[1])))
+        wandb_var.log(dict(zip([f"valid_ndcg_{k}_{epoch}" for k in args.topks], valid_results[2])))
+        wandb_var.log(dict(zip([f"valid_mrr_{k}_{epoch}" for k in args.topks], valid_results[3])))
 
 
 pred_list, gt_list = [], []
@@ -272,6 +309,12 @@ print(dict(zip([f"test_precision_{k}_{epoch}" for k in args.topks], test_results
 print(dict(zip([f"test_recall_{k}_{epoch}" for k in args.topks], test_results[1])))
 print(dict(zip([f"test_ndcg_{k}_{epoch}" for k in args.topks], test_results[2])))
 print(dict(zip([f"test_mrr_{k}_{epoch}" for k in args.topks], test_results[3])))
+
+if wandb_login:
+    wandb_var.log(dict(zip([f"test_precision_{k}_{epoch}" for k in args.topks], test_results[0])))
+    wandb_var.log(dict(zip([f"test_recall_{k}_{epoch}" for k in args.topks], test_results[1])))
+    wandb_var.log(dict(zip([f"test_ndcg_{k}_{epoch}" for k in args.topks], test_results[2])))
+    wandb_var.log(dict(zip([f"test_mrr_{k}_{epoch}" for k in args.topks], test_results[3])))
 
 
 if args.debiased_eval == "true":
@@ -331,3 +374,13 @@ if args.debiased_eval == "true":
         print(dict(zip([f"test_{split_name}_recall_{k}_{epoch}" for k in args.topks], test_results[1])))
         print(dict(zip([f"test_{split_name}_ndcg_{k}_{epoch}" for k in args.topks], test_results[2])))
         print(dict(zip([f"test_{split_name}_mrr_{k}_{epoch}" for k in args.topks], test_results[3])))
+
+        if wandb_login:
+            wandb_var.log(dict(zip([f"test_{split_name}_precision_{k}_{epoch}" for k in args.topks], test_results[0])))
+            wandb_var.log(dict(zip([f"test_{split_name}_recall_{k}_{epoch}" for k in args.topks], test_results[1])))
+            wandb_var.log(dict(zip([f"test_{split_name}_ndcg_{k}_{epoch}" for k in args.topks], test_results[2])))
+            wandb_var.log(dict(zip([f"test_{split_name}_mrr_{k}_{epoch}" for k in args.topks], test_results[3])))
+
+
+if wandb_login:
+    wandb_var.finish()

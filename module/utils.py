@@ -1,8 +1,13 @@
 import re
+import sys
 import torch
 import random
 import argparse
 import numpy as np
+
+
+# every training script logs its runs to this wandb project
+WANDB_PROJECT = "PopularityBias"
 
 
 def parse_args():
@@ -38,18 +43,16 @@ def parse_args():
     parser.add_argument('--alpha', type=float, default=0.5)
     parser.add_argument('--c', type=int, default=3)
 
-    # tau: contrastive temperature, eta: inference-time popularity calibration weight,
-    # gamma: loss trade-off between the density-ratio and Hawkes popularity objectives
-    parser.add_argument('--tau', type=float, default=0.5)
+    # tau: contrastive temperature, eta: inference-time popularity calibration weight
+    parser.add_argument('--tau', type=float, default=0.1)
     parser.add_argument('--eta', type=float, default=0.5)
-    parser.add_argument('--gamma', type=float,default=0.5,)
 
 
-    try:
-        return parser.parse_args()
-    except:
-        # falls back to defaults when run interactively (e.g. notebook/REPL) with no CLI args
+    if hasattr(sys, "ps1"):
+        # interactive session (notebook/REPL): there are no CLI args, use the defaults
         return parser.parse_args([])
+    # in a script, an unknown or misspelled argument must stop the run, not fall back to defaults
+    return parser.parse_args()
 
 
 def set_seed(random_seed):

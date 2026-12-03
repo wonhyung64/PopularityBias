@@ -36,6 +36,20 @@ def build_debias_model(model_class):
                     if module.bias is not None:
                         nn.init.zeros_(module.bias)
 
+        def hawkes_parameters(self):
+            # parameters of the popularity model, trained only by ell_pop
+            return [
+                *self.p_item_embedding.parameters(),
+                *self.base_net.parameters(),
+                *self.excitation_net.parameters(),
+                self.log_beta,
+            ]
+
+        def utility_parameters(self):
+            # everything else, i.e. the backbone recommender, trained only by the density-ratio loss
+            hawkes_ids = {id(p) for p in self.hawkes_parameters()}
+            return [p for p in self.parameters() if id(p) not in hawkes_ids]
+
         def current_beta(self):
             # decay rate beta, kept positive via softplus
             return self.softplus(self.log_beta) + 1e-6
