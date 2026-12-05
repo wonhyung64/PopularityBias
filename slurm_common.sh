@@ -4,10 +4,10 @@
 
 ENV=/home1/wonhyung64/anaconda3/envs/openmmlab/bin/python3
 DATADIR=./data
-SEED=0
+SEED=1
 
 # candidate time spans (seconds) for TiSASRec on KuaiRand, used by both vanilla and proposed
-KUAIRAND_TIME_SPANS=(512 2048 8192)
+KUAIRAND_TIME_SPANS=(2048)
 
 # backbone hyperparameters, identical to report.sh
 COMMON="--seed=$SEED --epochs=500 --recdim=128 --batch-size=32384 --contrast-size=16 --lr=0.001"
