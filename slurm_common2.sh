@@ -1,0 +1,139 @@
+#!/bin/bash
+# Shared by step1_*.sh, step2_*.sh and step3_*.sh: hyperparameters, the list of proposed runs,
+# and submit_experiments, which packs `experiments` into SLURM jobs of 2 runs on 2 GPUs.
+
+ENV=/home1/wonhyung64/anaconda3/envs/openmmlab/bin/python3
+DATADIR=./data
+SEEDS=(1,2)
+
+# candidate time spans (seconds) for TiSASRec on KuaiRand, used by both vanilla and proposed
+KUAIRAND_TIME_SPANS=(2048)
+
+# backbone hyperparameters, identical to report.sh
+COMMON="--epochs=500 --recdim=128 --batch-size=32384 --contrast-size=16 --lr=0.001"
+ATTN="--depth=2 --max-seq-len=50 --dropout=0.2 --n-heads=1"
+
+DATASETS=(kuairand)
+
+# dataset-specific backbone hyperparameters: sets `bsarec` and `time_spans`
+dataset_params() {
+    case $1 in
+        micro_video) bsarec="--alpha=0.7 --c=1"; time_spans=(512) ;;
+        ml-1m)       bsarec="--alpha=0.9 --c=5"; time_spans=(2048) ;;
+        kuairand)    bsarec="--alpha=0.9 --c=1"; time_spans=("${KUAIRAND_TIME_SPANS[@]}") ;;
+    esac
+}
+
+
+# Fills `experiments` with every proposed run. Step 2 trains them; step 3 passes tune_eta.py as $1
+# to evaluate exactly the same configurations from their checkpoints.
+proposed_experiments() {
+    local cf=${1:-debiased_cf.py} seq=${1:-debiased_seq_rec.py} tisas=${1:-debiased_seq_rec_tisasrec.py}
+    local dataset time_span
+
+    experiments=()
+    for dataset in "${DATASETS[@]}"; do
+        dataset_params $dataset
+
+        for seed in "${SEEDS[@]}"; do
+            experiments+=("./$seq --dataset=$dataset --model-name=fearec $COMMON $ATTN --tau=0.1 --seed=$seed")
+        done
+    done
+}
+
+
+read -r -d '' SLURM_SCRIPT<<'EOF'
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=2
+#SBATCH --partition=gpu5,gpu3,gpu4,gpu2,gpu6,gpu1
+##
+#SBATCH --job-name=PopBias
+#SBATCH -o logs/s_%j.out
+#SBATCH -e logs/s_%j.err
+##
+#SBATCH --gres=gpu:2
+
+hostname
+date
+check_jobs() {
+    jobs -r | wc -l
+}
+MAX_JOBS=2
+COUNTER=0
+experiments=(
+
+EOF
+
+read -r -d '' EXECUTER<<'EOF'
+)
+for index in ${!experiments[*]}; do
+
+    while [ "$(check_jobs)" -ge "$MAX_JOBS" ]; do
+        echo "Max nodes ($MAX_JOBS) running. Waiting..."
+        sleep 1m
+    done
+
+    GPU_ID=$(( COUNTER % 2 ))
+    export CUDA_VISIBLE_DEVICES=$GPU_ID
+
+    # each run also gets its own log file, whose first line is the command
+    LOG=logs/s_${SLURM_JOB_ID}_${index}.log
+    echo "Launching on GPU $GPU_ID: ($LOG)"
+    echo ${experiments[$index]} | tee $LOG
+    ${experiments[$index]} >> $LOG 2>&1 &
+
+    (( COUNTER++ ))
+    sleep 5
+
+done
+wait
+
+EOF
+
+
+submit_runner() {
+    echo "$EXECUTER" >> $RUNNER
+    chmod +x $RUNNER
+
+    while true; do
+        JOB_COUNT=$(qstat -u wonhyung64 | awk 'NR>5 {count++} END {print count+0}')
+
+        if [ "$JOB_COUNT" -ge 20 ]; then
+            echo "Max jobs (20) running. Waiting..."
+            sleep 1m
+        else
+            echo "Job count is $JOB_COUNT, submitting new jobs..."
+            break
+        fi
+    done
+
+    sbatch $RUNNER
+    rm $RUNNER
+}
+
+
+submit_experiments() {
+    local index COUNTER=0
+    RUNNER=runner_$$.sh    # separate name per launcher, so two steps can be submitted at once
+    mkdir -p logs
+
+    for index in ${!experiments[*]}; do
+        if [ "$COUNTER" -eq 0 ]; then
+            echo "$SLURM_SCRIPT" > $RUNNER
+        fi
+
+        echo "\"$ENV -u ${experiments[$index]} --data-path=$DATADIR\"" >> $RUNNER
+        (( COUNTER++ ))
+
+        if [ "$COUNTER" -eq 2 ]; then
+            submit_runner
+            COUNTER=0
+            sleep 1
+        fi
+    done
+
+    if [ "$COUNTER" -gt 0 ]; then
+        submit_runner
+    fi
+}
