@@ -41,6 +41,8 @@ class UserItemTime(Dataset):
         self.test_user_item_time = self.set_to_pair(self.test_dict, self.time_dict, self.time_unit)
         self.user_interactions = self.build_user_interactions(self.time_dict, self.time_unit)
         self.split_train_hot_n_cold()
+        # (item, time) of every observed event in time order: the history behind the Hawkes intensity
+        self.all_events = sorted(((v, t) for ev in self.user_interactions.values() for (t, v) in ev), key=lambda x: x[1])
         self.train_hist_item_list, self.train_hist_time_list = self.build_histories(self.train_hot_events, seq_len)
 
 

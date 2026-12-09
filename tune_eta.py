@@ -26,7 +26,7 @@ set_seed(args.seed)
 args.device = set_device(args.device)
 is_tisasrec = args.model_name == "tisasrec"
 
-run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}" + (f"_ts{args.time_span}" if is_tisasrec else "")
+run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact" + (f"_ts{args.time_span}" if is_tisasrec else "")
 weight_file = f"{args.weights_path}/{args.dataset}/proposed_{run_tag}_e{args.epochs}_seed{args.seed}.pt"
 # fails here if step 2 has not finished for this configuration
 checkpoint = torch.load(weight_file, map_location=args.device)

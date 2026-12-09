@@ -92,7 +92,7 @@ hawkes_optimizer = torch.optim.Adam(
 
 
 save_dir = Path(args.save_path)
-pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_ts{args.time_span}_e???_seed{args.seed}.pt"
+pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact_ts{args.time_span}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -112,6 +112,7 @@ hot_negs = sample_epoch_negatives(
     train_events=dataset.train_hot_events,
     num_items=dataset.m_item,
     num_negatives=args.contrast_size-1,
+    history_events=dataset.all_events,
 )
 
 
@@ -185,7 +186,7 @@ while epoch < args.epochs:
             "utility_optimizer_state_dict": utility_optimizer.state_dict(),
             "hawkes_optimizer_state_dict": hawkes_optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
@@ -196,6 +197,7 @@ while epoch < args.epochs:
             train_events=dataset.train_hot_events,
             num_items=dataset.m_item,
             num_negatives=args.contrast_size-1,
+            history_events=dataset.all_events,
         )
 
 

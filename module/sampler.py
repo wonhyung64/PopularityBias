@@ -9,6 +9,7 @@ def sample_epoch_negatives(
     train_events,
     num_items,
     num_negatives,
+    history_events=None,
 ):
     """
     Pre-sample negatives for every training event from a frozen Hawkes snapshot,
@@ -20,13 +21,21 @@ def sample_epoch_negatives(
     factor g = exp(-beta * elapsed_time), so past contributions can be rescaled in O(1) instead of
     being recomputed per item, and per-item excitation weights are tracked in a Fenwick tree for
     O(log num_items) weighted sampling.
+
+    history_events: (item, time) of every observed event, sorted by time. The excitation at time t
+    sums over all of them with time < t, exactly as the Hawkes intensity used in the popularity loss
+    and at inference. Defaults to the train_events themselves.
     """
     negatives = np.empty((len(train_events), num_negatives), dtype=np.int64)
+    if len(train_events) == 0:
+        return negatives
+    if history_events is None:
+        history_events = [(item, t) for (_, item, t) in train_events]
     tree = FenwickTree(num_items)
     c_weights = np.zeros(num_items, dtype=np.float64)
     total_c = 0.0
     g = 1.0
-    prev_time = float(train_events[0][2]) if train_events else 0.0
+    prev_time = min(float(train_events[0][2]), float(history_events[0][1]))
 
     def sample_one_excluding(pos_item: int, rho: float) -> int:
         # rejection sampling: redraw if the sampled negative happens to be the positive item
@@ -34,7 +43,7 @@ def sample_epoch_negatives(
             if np.random.rand() < rho or total_c <= 0.0:
                 candidate = snapshot.base_sampler.sample()
             else:
-                mass = np.random.rand() * max(tree.total(), 1e-12)
+                mass = np.random.rand() * tree.total()
                 candidate = tree.sample(mass)
             if candidate != pos_item:
                 return int(candidate)
@@ -43,24 +52,39 @@ def sample_epoch_negatives(
         candidate += candidate >= pos_item
         return int(candidate)
 
-    for idx, (_, item, t) in enumerate(train_events):
-        t = float(t)
-        delta = max(t - prev_time, 0.0)
+    def advance_to(t):
+        # decay every stored contribution up to time t; once g gets small the stored weights are
+        # rescaled by g and g is reset to 1, so the decay never underflows (it used to be clipped
+        # at 1e-12, after which the excitation term silently vanished)
+        nonlocal g, total_c, prev_time
+        delta = t - prev_time
         if delta > 0.0:
             g *= math.exp(-snapshot.beta * delta)
-        excitation_mass = g * total_c
-        rho = snapshot.base_mass / (snapshot.base_mass + excitation_mass + 1e-12)
+            prev_time = t
+        if g < 1e-6:
+            c_weights[:] *= g
+            total_c = float(c_weights.sum())
+            tree.rebuild(c_weights)
+            g = 1.0
 
+    h, n_hist = 0, len(history_events)
+    for idx, (_, item, t) in enumerate(train_events):
+        t = float(t)
+        # every event strictly before t contributes to the excitation
+        while h < n_hist and float(history_events[h][1]) < t:
+            past_item, past_t = history_events[h]
+            advance_to(float(past_t))
+            delta_c = snapshot.alpha[past_item] / g
+            c_weights[past_item] += delta_c
+            total_c += delta_c
+            tree.add(past_item, delta_c)
+            h += 1
+        advance_to(t)
+
+        excitation_mass = g * total_c
+        rho = snapshot.base_mass / (snapshot.base_mass + excitation_mass)
         for j in range(num_negatives):
             negatives[idx, j] = sample_one_excluding(item, rho)
-
-        # record this event's excitation contribution, stored pre-divided by g so it can be
-        # rescaled later just by multiplying by whatever g is at that future time
-        delta_c = snapshot.alpha[item] / max(g, 1e-12)
-        c_weights[item] += delta_c
-        total_c += delta_c
-        tree.add(item, delta_c)
-        prev_time = t
 
     return negatives
 
@@ -71,6 +95,15 @@ class FenwickTree:
     def __init__(self, size: int) -> None:
         self.size = int(size)
         self.tree = np.zeros(self.size + 1, dtype=np.float64)
+
+    def rebuild(self, weights: np.ndarray) -> None:
+        # O(n) construction of the tree from per-item weights
+        self.tree[:] = 0.0
+        self.tree[1:] = weights
+        for i in range(1, self.size + 1):
+            j = i + (i & -i)
+            if j <= self.size:
+                self.tree[j] += self.tree[i]
 
     def add(self, index: int, delta: float) -> None:
         i = int(index) + 1
