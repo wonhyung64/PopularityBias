@@ -17,6 +17,8 @@ from module.utils import parse_args, set_seed, set_device, WANDB_PROJECT
 
 
 ETA_GRID = [0.1, 0.3, 0.5, 0.7, 0.9]
+# also scored and saved, but never selected: eta=0 is the learned score alone (no popularity prior)
+DIAGNOSTIC_ETAS = [0.0]
 METRICS = ["precision", "recall", "ndcg", "mrr"]
 
 
@@ -84,7 +86,7 @@ model.eval()
 def rank_all_etas(user_item_time):
     """Top-k items of every event for every eta: {eta: {(user, item): [top-k items]}}"""
     mu, alpha, beta = model.prior_parameters_from_embeddings()
-    topk = {eta: {} for eta in ETA_GRID}
+    topk = {eta: {} for eta in DIAGNOSTIC_ETAS + ETA_GRID}
 
     for (user, item), pos_time_val in user_item_time.items():
         hist_item_np, hist_time_np = dataset.build_histories(zip([user], [0], [pos_time_val]), args.max_seq_len)
@@ -101,7 +103,7 @@ def rank_all_etas(user_item_time):
         item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
 
         exclude_items = list(dataset._allPos[user])
-        for eta in ETA_GRID:
+        for eta in topk:
             pred = (item_log_prob * eta + resid * (1-eta)).cpu()
             pred[exclude_items] = -9999
             topk[eta][(user, item)] = torch.topk(pred, k=max(args.topks))[1].tolist()
@@ -130,7 +132,7 @@ if args.debiased_eval == "true":
     })
 
 rows = []
-for eta in ETA_GRID:
+for eta in DIAGNOSTIC_ETAS + ETA_GRID:
     row = {"eta": eta, **evaluate("valid", valid_topk[eta], list(dataset.valid_user_item_time))}
     for prefix, split in test_splits.items():
         row.update(evaluate(prefix, test_topk[eta], [(user, item) for user in split for item in split[user]]))
@@ -140,7 +142,7 @@ for eta in ETA_GRID:
         wandb_var.log(row)
 
 # selected on validation Recall@10 only; NDCG@10 breaks ties of the 4-digit rounded recall
-best = max(rows, key=lambda row: (row["valid_recall_10"], row["valid_ndcg_10"]))
+best = max((row for row in rows if row["eta"] in ETA_GRID), key=lambda row: (row["valid_recall_10"], row["valid_ndcg_10"]))
 print(f"BEST eta={best['eta']}")
 print({k: v for k, v in best.items() if k != "eta"})
 
