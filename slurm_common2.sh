@@ -2,12 +2,19 @@
 # Shared by step1_*.sh, step2_*.sh and step3_*.sh: hyperparameters, the list of proposed runs,
 # and submit_experiments, which packs `experiments` into SLURM jobs of 2 runs on 2 GPUs.
 
-ENV=/home1/wonhyung64/anaconda3/envs/openmmlab/bin/python3
+ENV=$HOME/anaconda3/envs/openmmlab/bin/python3    # same layout on gate1/gate2 and R3
 DATADIR=./data
 SEEDS=(1,2)
 
 # candidate time spans (seconds) for TiSASRec on KuaiRand, used by both vanilla and proposed
 KUAIRAND_TIME_SPANS=(2048)
+
+# R3 differs from gate1/gate2: one partition "gpu", a 1-hour default time limit and enforced
+# CPU/memory limits. These options override the #SBATCH lines in SLURM_SCRIPT.
+SBATCH_ARGS=()
+if sinfo -h -o %R | grep -qx gpu; then
+    SBATCH_ARGS=(--partition=gpu --time=3-00:00:00 --cpus-per-task=4 --mem=64G)
+fi
 
 # backbone hyperparameters, identical to report.sh
 COMMON="--epochs=500 --recdim=128 --batch-size=32384 --contrast-size=16 --lr=0.001"
@@ -97,7 +104,7 @@ submit_runner() {
     chmod +x $RUNNER
 
     while true; do
-        JOB_COUNT=$(qstat -u wonhyung64 | awk 'NR>5 {count++} END {print count+0}')
+        JOB_COUNT=$(squeue -h -u "$USER" | wc -l)
 
         if [ "$JOB_COUNT" -ge 20 ]; then
             echo "Max jobs (20) running. Waiting..."
@@ -108,7 +115,7 @@ submit_runner() {
         fi
     done
 
-    sbatch $RUNNER
+    sbatch "${SBATCH_ARGS[@]}" $RUNNER
     rm $RUNNER
 }
 
