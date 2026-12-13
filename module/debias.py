@@ -5,8 +5,14 @@ import torch.nn as nn
 def build_debias_model(model_class):
     # wraps any backbone with the Hawkes popularity model used for negative sampling and inference calibration
     class HawkesDebias(model_class):
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args, learn_rho=False, **kwargs):
             super().__init__(*args, **kwargs)
+            self.learn_rho = learn_rho
+            if learn_rho:
+                # log rho_u per user, rho_u = 1 (the factual exposure of the base model) at init;
+                # trained with the utility objective, so it is part of utility_parameters()
+                self.user_log_rho = nn.Embedding(self.num_users, 1)
+                nn.init.zeros_(self.user_log_rho.weight)
             self.softplus = nn.Softplus()
             # base_net -> mu(z), excitation_net -> alpha(z), both mapped from item embedding z
             self.base_net = self._build_mlp(self.embedding_k, self.embedding_k//2, self.depth)
@@ -49,6 +55,12 @@ def build_debias_model(model_class):
             # everything else, i.e. the backbone recommender, trained only by the density-ratio loss
             hawkes_ids = {id(p) for p in self.hawkes_parameters()}
             return [p for p in self.parameters() if id(p) not in hawkes_ids]
+
+        def user_rho(self, user_idx):
+            # popularity exponent rho_u (shape of user_idx + [1]); 1 for every user when not learned
+            if not self.learn_rho:
+                return torch.ones(*user_idx.shape, 1, device=user_idx.device)
+            return torch.exp(self.user_log_rho(user_idx))
 
         def current_beta(self):
             # decay rate beta, kept positive via softplus

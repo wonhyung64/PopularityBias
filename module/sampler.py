@@ -10,6 +10,7 @@ def sample_epoch_negatives(
     num_items,
     num_negatives,
     history_events=None,
+    return_log_q=False,
 ):
     """
     Pre-sample negatives for every training event from a frozen Hawkes snapshot,
@@ -25,10 +26,14 @@ def sample_epoch_negatives(
     history_events: (item, time) of every observed event, sorted by time. The excitation at time t
     sums over all of them with time < t, exactly as the Hawkes intensity used in the popularity loss
     and at inference. Defaults to the train_events themselves.
+
+    return_log_q: also return log(N * q(v|t)) of the positive and every negative, shape
+    [events, 1 + num_negatives], where q is the snapshot intensity normalised over all items.
     """
     negatives = np.empty((len(train_events), num_negatives), dtype=np.int64)
+    log_q = np.zeros((len(train_events), num_negatives + 1), dtype=np.float32)
     if len(train_events) == 0:
-        return negatives
+        return (negatives, log_q) if return_log_q else negatives
     if history_events is None:
         history_events = [(item, t) for (_, item, t) in train_events]
     tree = FenwickTree(num_items)
@@ -85,8 +90,12 @@ def sample_epoch_negatives(
         rho = snapshot.base_mass / (snapshot.base_mass + excitation_mass)
         for j in range(num_negatives):
             negatives[idx, j] = sample_one_excluding(item, rho)
+        if return_log_q:
+            items = np.concatenate([[item], negatives[idx]])
+            q = (snapshot.mu[items] + g * c_weights[items]) / (snapshot.base_mass + excitation_mass)
+            log_q[idx] = np.log(num_items * q)
 
-    return negatives
+    return (negatives, log_q) if return_log_q else negatives
 
 
 class FenwickTree:

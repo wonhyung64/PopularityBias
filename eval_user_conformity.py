@@ -6,6 +6,7 @@
 #   G    g_u = h_u / mean(h)         (popularity follows the user's head share)
 #   G2   g_u = (h_u / mean(h))^2     (sharper)
 #   AQ   g_u = 1 but omega chosen separately per quartile on validation (the oracle-free upper check)
+#   R    g_u = rho_u, the learned exponent (only with --learn-rho=true, checkpoint *_exact_rho_*)
 # If the best omega differs clearly across quartiles and G / AQ beat A, a learned user exponent
 # rho_u (lambda_u * pi0^rho_u * exp(f*)) is worth training. Pass the same arguments as in training.
 import os
@@ -31,8 +32,11 @@ set_seed(args.seed)
 args.device = set_device(args.device)
 is_tisasrec = args.model_name == "tisasrec"
 
+learn_rho = args.learn_rho == "true"
+if learn_rho:
+    SCHEMES = SCHEMES + ["R"]
 weight_file = None
-for sampler_tag in ["_exact", ""]:
+for sampler_tag in (["_exact_rho"] if learn_rho else ["_exact", ""]):
     run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{sampler_tag}" + (f"_ts{args.time_span}" if is_tisasrec else "")
     candidate = f"{args.weights_path}/{args.dataset}/proposed_{run_tag}_e{args.epochs}_seed{args.seed}.pt"
     if os.path.exists(candidate):
@@ -66,6 +70,7 @@ model = build_debias_model(MODEL_REGISTRY[args.model_name])(
     max_seq_len=args.max_seq_len,
     n_heads=args.n_heads,
     dropout=args.dropout,
+    learn_rho=learn_rho,
     **model_kwargs,
     ).to(args.device)
 model.load_state_dict(checkpoint["model_state_dict"])
@@ -86,6 +91,13 @@ edges = np.quantile(h[user_total > 0], np.linspace(0, 1, N_GROUPS + 1)[1:-1])
 group = np.digitize(h, edges)    # 0 = most tail-leaning users
 ratio = h / h_mean
 gains = {"A": np.ones_like(ratio), "G": ratio, "G2": ratio ** 2}
+if learn_rho:
+    with torch.no_grad():
+        rho = model.user_rho(torch.arange(dataset.n_user, device=args.device)).squeeze(-1).cpu().numpy()
+    gains["R"] = rho
+    corr = np.corrcoef(rho[user_total > 0], h[user_total > 0])[0, 1]
+    print(f"rho_u mean {rho.mean():.3f} std {rho.std():.3f}, corr(rho_u, head share) {corr:.3f}")
+    print("rho_u mean per head-share quartile:", [round(float(rho[group == g].mean()), 3) for g in range(N_GROUPS)])
 omegas = torch.tensor(OMEGAS, device=args.device).view(1, -1, 1)
 
 
@@ -197,7 +209,7 @@ os.makedirs("./results", exist_ok=True)
 fields = list(rows[0])
 for r in rows:
     fields += [k for k in r if k not in fields]
-with open(f"./results/user_conformity_{args.dataset}_{args.model_name}_seed{args.seed}.csv", "w", newline="") as f:
+with open(f"./results/user_conformity_{args.dataset}_{args.model_name}{'_rho' if learn_rho else ''}_seed{args.seed}.csv", "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=fields)
     writer.writeheader()
     writer.writerows(rows)

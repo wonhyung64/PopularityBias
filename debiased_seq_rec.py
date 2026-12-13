@@ -63,6 +63,8 @@ epoch = 0
 
 
 #%%
+learn_rho = args.learn_rho == "true"
+rho_tag = "_rho" if learn_rho else ""
 model_name = getattr(args, "model_name", "sasrec").lower()
 if model_name not in MODEL_REGISTRY:
     raise ValueError(f"Unknown model_name={model_name}. Available: {list(MODEL_REGISTRY.keys())}")
@@ -77,6 +79,7 @@ if args.model_name == "bsarec":
         embedding_k=args.recdim,
         device=args.device,
         tau=args.tau,
+        learn_rho=learn_rho,
         depth=args.depth,
         max_seq_len=args.max_seq_len,
         n_heads=args.n_heads,
@@ -91,6 +94,7 @@ else:
         embedding_k=args.recdim,
         device=args.device,
         tau=args.tau,
+        learn_rho=learn_rho,
         depth=args.depth,
         max_seq_len=args.max_seq_len,
         n_heads=args.n_heads,
@@ -111,7 +115,7 @@ hawkes_optimizer = torch.optim.Adam(
 
 
 save_dir = Path(args.save_path)
-pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact_e???_seed{args.seed}.pt"
+pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact{rho_tag}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -126,12 +130,13 @@ if len(matched_files) > 0:
 #%%
 dataset.get_pair_item_uniform(k=args.contrast_size-1)
 snapshot = make_prior_snapshot(model)
-hot_negs = sample_epoch_negatives(
+hot_negs, hot_log_q = sample_epoch_negatives(
     snapshot=snapshot,
     train_events=dataset.train_hot_events,
     num_items=dataset.m_item,
     num_negatives=args.contrast_size-1,
     history_events=dataset.all_events,
+    return_log_q=True,
 )
 
 
@@ -158,6 +163,12 @@ while epoch < args.epochs:
         hot_neg_item = torch.tensor(hot_negs[hot_sample_idx], dtype=torch.long, device=args.device)
         pos_score = score_pair(model, hot_pos_item, anchor_hist_items, hot_anchor_user)
         neg_score = score_pair(model, hot_neg_item, anchor_hist_items, hot_anchor_user)
+        if learn_rho:
+            # log-ratio against q = pi_hat: f* + (rho_u - 1) * log(N pi_hat(v|t)) (up to a per-event constant)
+            log_q = torch.tensor(hot_log_q[hot_sample_idx], device=args.device)
+            rho_shift = model.user_rho(hot_anchor_user) - 1.0
+            pos_score = pos_score + rho_shift * log_q[:, :1]
+            neg_score = neg_score + rho_shift * log_q[:, 1:]
         user_loss += -(F.logsigmoid(pos_score) + F.logsigmoid(-neg_score).sum(-1, keepdim=True)).mean()
         epoch_user_loss += user_loss.item()
 
@@ -205,19 +216,25 @@ while epoch < args.epochs:
             "utility_optimizer_state_dict": utility_optimizer.state_dict(),
             "hawkes_optimizer_state_dict": hawkes_optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact{rho_tag}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
         print("Reset negative users")
         snapshot = make_prior_snapshot(model)
-        hot_negs = sample_epoch_negatives(
+        hot_negs, hot_log_q = sample_epoch_negatives(
             snapshot=snapshot,
             train_events=dataset.train_hot_events,
             num_items=dataset.m_item,
             num_negatives=args.contrast_size-1,
             history_events=dataset.all_events,
+            return_log_q=True,
         )
+        if learn_rho:
+            rho_all = model.user_rho(torch.arange(dataset.n_user, device=args.device)).detach().squeeze(-1)
+            print(f"rho_u: mean {rho_all.mean():.3f} std {rho_all.std():.3f} min {rho_all.min():.3f} max {rho_all.max():.3f}")
+            if wandb_login:
+                wandb_var.log({"rho_mean": rho_all.mean().item(), "rho_std": rho_all.std().item()})
 
 
 if epoch % args.evaluate_interval == 0:
@@ -247,7 +264,7 @@ if epoch % args.evaluate_interval == 0:
 
         item_logits = torch.concat(item_logits_list)
         item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
-        pred = (item_log_prob * args.eta + resid * (1-args.eta)).cpu()
+        pred = (item_log_prob * args.eta * model.user_rho(user_t).squeeze().detach() + resid * (1-args.eta)).cpu()
 
         exclude_items = list(dataset._allPos[user])
         pred[exclude_items] = -9999
@@ -296,7 +313,7 @@ for (user, item), pos_time_val in dataset.test_user_item_time.items():
     item_logits = torch.concat(item_logits_list)
     item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
 
-    pred = (item_log_prob * args.eta + resid * (1-args.eta)).cpu()
+    pred = (item_log_prob * args.eta * model.user_rho(user_t).squeeze().detach() + resid * (1-args.eta)).cpu()
 
     exclude_items = list(dataset._allPos[user])
     pred[exclude_items] = -9999
@@ -354,7 +371,7 @@ if args.debiased_eval == "true":
 
             item_logits = torch.concat(item_logits_list)
             item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
-            pred = (item_log_prob * args.eta + resid * (1-args.eta)).cpu()
+            pred = (item_log_prob * args.eta * model.user_rho(user_t).squeeze().detach() + resid * (1-args.eta)).cpu()
 
             exclude_items = list(dataset._allPos[user])
             pred[exclude_items] = -9999

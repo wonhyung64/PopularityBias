@@ -7,7 +7,9 @@
 #   RUN_SEEDS="0" RUN_DATASETS="kuairand micro_video" bash step6_exact_sampler.sh    # quick check first
 #   bash step6_exact_sampler.sh                                                     # everything
 # RUN_TAUS sweeps the contrastive temperature (checkpoint names carry tau, so runs never collide);
-# RUN_MODELS keeps only the listed backbones.
+# RUN_MODELS keeps only the listed backbones. EXTRA_ARGS is appended to every run, e.g. the learned
+# per-user popularity exponent (debiased_seq_rec.py backbones only):
+#   RUN_SEEDS="0" RUN_DATASETS="kuairand" RUN_MODELS="sasrec" EXTRA_ARGS="--learn-rho=true" bash step6_exact_sampler.sh
 #   RUN_SEEDS="0" RUN_DATASETS="kuairand" RUN_MODELS="sasrec" RUN_TAUS="0.05 0.2" bash step6_exact_sampler.sh
 read -r -a seeds <<< "${RUN_SEEDS:-0 1 2 3 4}"
 read -r -a datasets <<< "${RUN_DATASETS:-kuairand micro_video ml-1m}"
@@ -25,7 +27,7 @@ for seed in "${seeds[@]}"; do
     for dataset in "${datasets[@]}"; do
         dataset_params $dataset
         for tau in "${taus[@]}"; do
-            args="--dataset=$dataset --seed=$seed $BASE --tau=$tau --eta=0.5"
+            args="--dataset=$dataset --seed=$seed $BASE --tau=$tau --eta=0.5 ${EXTRA_ARGS:-}"
             candidates+=("./debiased_cf.py --model-name=mf $args")
             candidates+=("./debiased_seq_rec.py --model-name=grurec $args --depth=2")
             candidates+=("./debiased_seq_rec.py --model-name=sasrec $args $ATTN")

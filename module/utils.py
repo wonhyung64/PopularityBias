@@ -48,6 +48,8 @@ def parse_args():
     parser.add_argument('--eta', type=float, default=0.5)
     # number of most recent past events per item that enter the Hawkes intensity
     parser.add_argument('--pop-hist-len', type=int, default=1000)
+    # learn a per-user popularity exponent rho_u: lambda_uv = lambda_u * pi0(v|t)^rho_u * exp(f*)
+    parser.add_argument('--learn-rho', type=str, default="false")
 
 
     if hasattr(sys, "ps1"):
