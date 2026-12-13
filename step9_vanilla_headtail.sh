@@ -4,7 +4,7 @@
 # and most vanilla checkpoints were not kept, so this runs in two phases:
 #   MODE=train bash step9_vanilla_headtail.sh   # (re)train vanilla backbones whose e500 checkpoint is missing
 #   MODE=eval  bash step9_vanilla_headtail.sh   # eval_vanilla.py on every existing checkpoint
-# Results: results/vanilla_{dataset}_{model}_seed{seed}.csv. RUN_SEEDS, RUN_DATASETS, RUN_MODELS filter.
+# Results: results/vanilla_{dataset}_{model}_seed{seed}.csv and vanilla_popadj_*.csv (pop^-alpha baseline). RUN_SEEDS, RUN_DATASETS, RUN_MODELS filter.
 read -r -a seeds <<< "${RUN_SEEDS:-0}"
 read -r -a datasets <<< "${RUN_DATASETS:-kuairand micro_video ml-1m}"
 read -r -a run_models <<< "${RUN_MODELS:-mf grurec sasrec tisasrec fearec bsarec}"
