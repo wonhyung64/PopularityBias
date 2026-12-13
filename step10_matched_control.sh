@@ -32,7 +32,7 @@ for seed in "${seeds[@]}"; do
                 *) echo "matched control supports debiased_seq_rec.py backbones only: $model"; continue ;;
             esac
             for sampler in "${samplers[@]}"; do
-                experiments+=("./$script --model-name=$model --dataset=$dataset --seed=$seed $BASE --tau=0.1 --eta=0.5 $extra --neg-sampler=$sampler")
+                experiments+=("./$script --model-name=$model --dataset=$dataset --seed=$seed $BASE --tau=0.1 --eta=0.5 $extra --neg-sampler=$sampler ${EXTRA_ARGS:-}")
             done
         done
     done
