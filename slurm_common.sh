@@ -14,6 +14,9 @@ KUAIRAND_TIME_SPANS=(2048)
 SBATCH_ARGS=()
 if sinfo -h -o %R | grep -qx gpu; then
     SBATCH_ARGS=(--partition=gpu --time=3-00:00:00 --cpus-per-task=4 --mem=64G)
+elif [ -n "${PARTITION:-}" ]; then
+    # gate2: pin the GPU type of runs that are compared with each other, e.g. PARTITION=gpu2,gpu6 (A10)
+    SBATCH_ARGS=(--partition=$PARTITION)
 fi
 
 # backbone hyperparameters, identical to report.sh
