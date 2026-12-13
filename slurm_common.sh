@@ -15,7 +15,7 @@ SBATCH_ARGS=()
 if sinfo -h -o %R | grep -qx gpu; then
     SBATCH_ARGS=(--partition=gpu --time=3-00:00:00 --cpus-per-task=4 --mem=64G)
 elif [ -n "${PARTITION:-}" ]; then
-    # gate2: pin the GPU type of runs that are compared with each other, e.g. PARTITION=gpu2,gpu6 (A10)
+    # gate2: override the default partition list (gpu1-gpu5, any free GPU), e.g. PARTITION=gpu2,gpu6
     SBATCH_ARGS=(--partition=$PARTITION)
 fi
 
@@ -61,7 +61,7 @@ read -r -d '' SLURM_SCRIPT<<'EOF'
 #!/bin/bash
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=2
-#SBATCH --partition=gpu5,gpu3,gpu4,gpu2,gpu6,gpu1
+#SBATCH --partition=gpu1,gpu2,gpu3,gpu4,gpu5
 ##
 #SBATCH --job-name=PopBias
 #SBATCH -o logs/s_%j.out
