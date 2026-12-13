@@ -19,7 +19,7 @@ from module.dataset import UserItemTime
 from module.event_history import ItemEventHistory
 from module.debias import build_debias_model
 from module.model import score_all, MODEL_REGISTRY
-from module.utils import parse_args, set_seed, set_device
+from module.utils import parse_args, set_seed, set_device, sampler_tag
 
 
 OMEGAS = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0]
@@ -35,10 +35,12 @@ args.device = set_device(args.device)
 is_tisasrec = args.model_name == "tisasrec"
 
 # checkpoints trained with the exact sampler; ML-1M falls back to the earlier ones (its decay never
-# reached the old 1e-12 floor, so the earlier sampler was already exact there)
+# reached the old 1e-12 floor, so the earlier sampler was already exact there). --neg-sampler picks a
+# matched-control checkpoint instead (same model and inference, other training negatives).
 weight_file = None
-for sampler_tag in ["_exact", ""]:
-    run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{sampler_tag}" + (f"_ts{args.time_span}" if is_tisasrec else "")
+neg_tag = sampler_tag(args)
+for tag in ([neg_tag, ""] if args.neg_sampler == "hawkes" else [neg_tag]):
+    run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{tag}" + (f"_ts{args.time_span}" if is_tisasrec else "")
     candidate = f"{args.weights_path}/{args.dataset}/proposed_{run_tag}_e{args.epochs}_seed{args.seed}.pt"
     if os.path.exists(candidate):
         weight_file = candidate
@@ -169,9 +171,34 @@ for p, policy in enumerate(POLICIES):
           f"tail={best['tail_overall_recall_10']} tail3d={best['tail_recent_3d_recall_10']}")
 
 os.makedirs("./results", exist_ok=True)
+suffix = ("" if args.tau == 0.1 else f"_tau{args.tau}") + ("" if args.neg_sampler == "hawkes" else neg_tag)
 fields = list(rows[0]) + ["selected"]
-with open(f"./results/exposure_{args.dataset}_{args.model_name}_seed{args.seed}.csv", "w", newline="") as f:
+with open(f"./results/exposure_{args.dataset}_{args.model_name}{suffix}_seed{args.seed}.csv", "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=fields)
     writer.writeheader()
     for row in rows:
         writer.writerow({"selected": False, **row})
+
+
+# score saturation: the cosine tau * f*_uv lies in [-1, 1], so f* is bounded by +-1/tau; a histogram of
+# the cosine over all items (and of the held-out item) shows whether scores pile up at the ends
+bins = torch.linspace(-1, 1, 41)
+hist_all, hist_pos = torch.zeros(40), torch.zeros(40)
+with torch.no_grad():
+    for (user, item), t in list(dataset.test_user_item_time.items()):
+        hist_item_np, hist_time_np = dataset.build_histories(zip([user], [0], [t]), args.max_seq_len)
+        hist_item_t = torch.tensor(hist_item_np, dtype=torch.long, device=args.device)
+        if is_tisasrec:
+            additional_feat = torch.tensor(hist_time_np * 24 * 60 * 60, dtype=torch.long, device=args.device)
+        else:
+            additional_feat = torch.tensor([user], dtype=torch.long, device=args.device)
+        cos = (score_all(model, hist_item_t, additional_feat).squeeze(0) * args.tau).clamp(-1, 1).cpu()
+        hist_all += torch.histc(cos, bins=40, min=-1, max=1)
+        hist_pos += torch.histc(cos[item:item + 1], bins=40, min=-1, max=1)
+with open(f"./results/scoredist_{args.dataset}_{args.model_name}{suffix}_seed{args.seed}.csv", "w", newline="") as f:
+    writer = csv.writer(f)
+    writer.writerow(["bin_lo", "bin_hi", "all_items", "held_out"])
+    for b in range(40):
+        writer.writerow([round(float(bins[b]), 3), round(float(bins[b + 1]), 3), int(hist_all[b]), int(hist_pos[b])])
+share = lambda h, lo: float(h[(bins[:-1] >= lo) | (bins[1:] <= -lo)].sum() / h.sum())
+print(f"score saturation (|cos| >= 0.9): all items {share(hist_all, 0.9):.4f}, held-out {share(hist_pos, 0.9):.4f}")

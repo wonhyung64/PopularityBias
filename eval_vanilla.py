@@ -1,0 +1,102 @@
+#%%
+# Head/tail evaluation of a vanilla (uniform-negative) backbone checkpoint, with exactly the ranking
+# and metrics of eval_exposure.py, so vanilla and the proposed omega=0 / selected omega rows are
+# directly comparable (the vanilla training scripts only report overall test metrics).
+# Pass the same arguments as in vanilla training (cf.py / seq_rec.py / seq_rec_tisasrec.py).
+# Results: results/vanilla_{dataset}_{model}_seed{seed}.csv
+import os
+import csv
+import torch
+from module.dataset import UserItemTime
+from module.model import build_model
+from module.bsarec import BSARec
+from module.tisasrec import TiSASRec
+from module.utils import parse_args, set_seed, set_device
+
+
+KS = [10, 20]
+
+
+#%%
+args = parse_args()
+set_seed(args.seed)
+args.device = set_device(args.device)
+is_tisasrec = args.model_name == "tisasrec"
+
+# checkpoint names of cf.py, seq_rec.py and seq_rec_tisasrec.py
+if is_tisasrec:
+    ckpt_name = f"tisasrec_ts{args.time_span}"
+elif args.model_name in ("bsarec", "fearec"):
+    ckpt_name = f"{args.model_name}_fixed"
+else:
+    ckpt_name = args.model_name
+weight_file = f"{args.weights_path}/{args.dataset}/backbone_{ckpt_name}_e{args.epochs}_seed{args.seed}.pt"
+checkpoint = torch.load(weight_file, map_location=args.device)
+print(f"MODEL LOADED! {weight_file}")
+
+
+#%%
+dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, args.max_seq_len)
+N = dataset.m_item
+common = dict(num_users=dataset.n_user, num_items=N, embedding_k=args.recdim, device=args.device,
+              tau=args.tau, max_seq_len=args.max_seq_len, n_heads=args.n_heads, dropout=args.dropout)
+if is_tisasrec:
+    # seq_rec_tisasrec.py passes depth=args.tau (kept here so the checkpoint loads the same model)
+    model = TiSASRec(depth=args.tau, time_span=args.time_span, **common)
+elif args.model_name == "bsarec":
+    model = BSARec(depth=args.depth, c=args.c, alpha=args.alpha, **common)
+else:
+    model = build_model(args, dataset, args.batch_size // args.contrast_size)
+model = model.to(args.device)
+model.load_state_dict(checkpoint["model_state_dict"])
+model.eval()
+
+
+@torch.no_grad()
+def ranks_of(user_item_time):
+    """rank of the held-out item for every event: {(user, item): int}"""
+    ranks = {}
+    v_all = model.get_item_repr(torch.arange(N, device=args.device))
+    for (user, item), t in user_item_time.items():
+        hist_item_np, hist_time_np = dataset.build_histories(zip([user], [0], [t]), args.max_seq_len)
+        hist_item_t = torch.tensor(hist_item_np, dtype=torch.long, device=args.device)
+        if is_tisasrec:
+            additional_feat = torch.tensor(hist_time_np * 24 * 60 * 60, dtype=torch.long, device=args.device)
+        else:
+            additional_feat = torch.tensor([user], dtype=torch.long, device=args.device)
+        score = torch.matmul(model.encode_user(hist_item_t, additional_feat), v_all.T).squeeze(0)
+        exclude = torch.zeros(N, dtype=torch.bool, device=args.device)
+        exclude[torch.as_tensor(dataset._allPos[user], dtype=torch.long, device=args.device)] = True
+        ranks[(user, item)] = N if exclude[item] else int(((score > score[item]) & ~exclude).sum())
+    return ranks
+
+
+def metrics(ranks, events):
+    r = torch.tensor([ranks[e] for e in events], dtype=torch.float32)
+    out = {}
+    for k in KS:
+        hit = (r < k).float()
+        out[f"recall_{k}"] = float(hit.mean())
+        out[f"ndcg_{k}"] = float((hit / torch.log2(r + 2)).mean())
+    return out
+
+
+valid_ranks = ranks_of(dataset.valid_user_item_time)
+test_ranks = ranks_of(dataset.test_user_item_time)
+splits = {
+    "test": dataset.test_dict,
+    "head_overall": dataset.test_head_overall_dict, "tail_overall": dataset.test_tail_overall_dict,
+    "head_recent_3d": dataset.test_head_recent_3d_dict, "tail_recent_3d": dataset.test_tail_recent_3d_dict,
+}
+row = {"dataset": args.dataset, "model": args.model_name, "seed": args.seed,
+       **{f"valid_{m}": round(v, 4) for m, v in metrics(valid_ranks, list(dataset.valid_user_item_time)).items()}}
+for name, split in splits.items():
+    res = metrics(test_ranks, [(u, i) for u in split for i in split[u]])
+    row.update({f"{name}_{m}": round(v, 4) for m, v in res.items()})
+print(row)
+
+os.makedirs("./results", exist_ok=True)
+with open(f"./results/vanilla_{args.dataset}_{args.model_name}_seed{args.seed}.csv", "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=list(row))
+    writer.writeheader()
+    writer.writerow(row)

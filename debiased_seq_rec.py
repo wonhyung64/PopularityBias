@@ -16,7 +16,7 @@ from module.event_history import ItemEventHistory
 from module.procedure import computeTopNAccuracy
 from module.debias import build_debias_model
 from module.model import score_pair, score_all, MODEL_REGISTRY
-from module.utils import parse_args, set_seed, set_device, get_epoch, WANDB_PROJECT
+from module.utils import parse_args, set_seed, set_device, get_epoch, sampler_tag, WANDB_PROJECT
 from module.sampler import make_prior_snapshot, sample_epoch_negatives
 
 
@@ -65,6 +65,9 @@ epoch = 0
 #%%
 learn_rho = args.learn_rho == "true"
 rho_tag = "_rho" if learn_rho else ""
+neg_tag = sampler_tag(args)
+if learn_rho and args.neg_sampler != "hawkes":
+    raise ValueError("--learn-rho needs log q of the Hawkes sampler (--neg-sampler=hawkes)")
 model_name = getattr(args, "model_name", "sasrec").lower()
 if model_name not in MODEL_REGISTRY:
     raise ValueError(f"Unknown model_name={model_name}. Available: {list(MODEL_REGISTRY.keys())}")
@@ -115,7 +118,7 @@ hawkes_optimizer = torch.optim.Adam(
 
 
 save_dir = Path(args.save_path)
-pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact{rho_tag}_e???_seed{args.seed}.pt"
+pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{neg_tag}{rho_tag}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -129,15 +132,39 @@ if len(matched_files) > 0:
 
 #%%
 dataset.get_pair_item_uniform(k=args.contrast_size-1)
-snapshot = make_prior_snapshot(model)
-hot_negs, hot_log_q = sample_epoch_negatives(
-    snapshot=snapshot,
-    train_events=dataset.train_hot_events,
-    num_items=dataset.m_item,
-    num_negatives=args.contrast_size-1,
-    history_events=dataset.all_events,
-    return_log_q=True,
-)
+train_freq = np.bincount(dataset.trainItem, minlength=dataset.m_item).astype(np.float64)
+
+
+def static_negatives():
+    # matched control: negatives from the static train frequency, redrawn if equal to the positive
+    p = train_freq / train_freq.sum()
+    pos = dataset.hot_item_list.astype(np.int64)[:, None]
+    negs = np.random.choice(dataset.m_item, size=(len(pos), args.contrast_size-1), p=p)
+    for _ in range(20):
+        clash = negs == pos
+        if not clash.any():
+            break
+        negs[clash] = np.random.choice(dataset.m_item, size=int(clash.sum()), p=p)
+    return negs
+
+
+def epoch_negatives():
+    # hot-event negatives for the density-ratio loss; uniform ones are redrawn every batch instead
+    if args.neg_sampler == "static":
+        return static_negatives(), None
+    if args.neg_sampler == "uniform":
+        return None, None
+    return sample_epoch_negatives(
+        snapshot=make_prior_snapshot(model),
+        train_events=dataset.train_hot_events,
+        num_items=dataset.m_item,
+        num_negatives=args.contrast_size-1,
+        history_events=dataset.all_events,
+        return_log_q=True,
+    )
+
+
+hot_negs, hot_log_q = epoch_negatives()
 
 
 while epoch < args.epochs:
@@ -160,7 +187,8 @@ while epoch < args.epochs:
         hot_pos_item = torch.tensor(dataset.hot_pos_item_list[hot_sample_idx], dtype=torch.long, device=args.device)
         anchor_hist_items = torch.tensor(dataset.train_hist_item_list[hot_sample_idx], dtype=torch.long, device=args.device)
 
-        hot_neg_item = torch.tensor(hot_negs[hot_sample_idx], dtype=torch.long, device=args.device)
+        neg_source = dataset.hot_neg_item_list if args.neg_sampler == "uniform" else hot_negs
+        hot_neg_item = torch.tensor(neg_source[hot_sample_idx], dtype=torch.long, device=args.device)
         pos_score = score_pair(model, hot_pos_item, anchor_hist_items, hot_anchor_user)
         neg_score = score_pair(model, hot_neg_item, anchor_hist_items, hot_anchor_user)
         if learn_rho:
@@ -216,20 +244,12 @@ while epoch < args.epochs:
             "utility_optimizer_state_dict": utility_optimizer.state_dict(),
             "hawkes_optimizer_state_dict": hawkes_optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact{rho_tag}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{neg_tag}{rho_tag}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
         print("Reset negative users")
-        snapshot = make_prior_snapshot(model)
-        hot_negs, hot_log_q = sample_epoch_negatives(
-            snapshot=snapshot,
-            train_events=dataset.train_hot_events,
-            num_items=dataset.m_item,
-            num_negatives=args.contrast_size-1,
-            history_events=dataset.all_events,
-            return_log_q=True,
-        )
+        hot_negs, hot_log_q = epoch_negatives()
         if learn_rho:
             rho_all = model.user_rho(torch.arange(dataset.n_user, device=args.device)).detach().squeeze(-1)
             print(f"rho_u: mean {rho_all.mean():.3f} std {rho_all.std():.3f} min {rho_all.min():.3f} max {rho_all.max():.3f}")

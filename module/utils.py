@@ -50,6 +50,10 @@ def parse_args():
     parser.add_argument('--pop-hist-len', type=int, default=1000)
     # learn a per-user popularity exponent rho_u: lambda_uv = lambda_u * pi0(v|t)^rho_u * exp(f*)
     parser.add_argument('--learn-rho', type=str, default="false")
+    # negatives of the density-ratio loss (matched control, debiased_seq_rec.py only): hawkes = pi_hat(v|t)
+    # (the proposed method), uniform = 1/N, static = train frequency. Everything else (the Hawkes
+    # popularity model, its loss, the score and the inference-time omega * log pi_hat) is unchanged.
+    parser.add_argument('--neg-sampler', type=str, default="hawkes", choices=["hawkes", "uniform", "static"])
 
 
     if hasattr(sys, "ps1"):
@@ -83,3 +87,9 @@ def get_epoch(path):
     # extract the epoch number from a checkpoint filename like "..._e120_seed0.pt"
     match = re.search(r"_e(\d+)_", path.name)
     return int(match.group(1)) if match else -1
+
+
+def sampler_tag(args):
+    """checkpoint tag of the negative sampler: _exact (Hawkes, the proposed method) or _neg<name> (matched control)"""
+    neg_sampler = getattr(args, "neg_sampler", "hawkes")
+    return "_exact" if neg_sampler == "hawkes" else f"_neg{neg_sampler}"
