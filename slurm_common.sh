@@ -108,7 +108,12 @@ EOF
 
 
 submit_runner() {
-    echo "$EXECUTER" >> $RUNNER
+    # PARALLEL runs at once on PARALLEL GPUs per job (default 2)
+    local P=${PARALLEL:-2}
+    local executer=${EXECUTER//'COUNTER % 2'/"COUNTER % $P"}
+    sed -i.bak -e "s/^MAX_JOBS=2$/MAX_JOBS=$P/" -e "s/^#SBATCH --gres=gpu:2$/#SBATCH --gres=gpu:$P/" \
+        -e "s/^#SBATCH --ntasks-per-node=2$/#SBATCH --ntasks-per-node=$P/" $RUNNER && rm -f $RUNNER.bak
+    echo "$executer" >> $RUNNER
     chmod +x $RUNNER
 
     while true; do
