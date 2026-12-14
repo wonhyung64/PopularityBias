@@ -7,6 +7,13 @@
 #   G2   g_u = (h_u / mean(h))^2     (sharper)
 #   AQ   g_u = 1 but omega chosen separately per quartile on validation (the oracle-free upper check)
 #   R    g_u = rho_u, the learned exponent (only with --learn-rho=true, checkpoint *_exact_rho_*)
+# Formulation (vault note "사용자별 ω (G) 정식화 제안"): exposure e_u ∝ pi0^kappa_u, omega_u = omega * kappa_u / mean(kappa),
+# kappa_u estimated by moments from the user's training consumption (not trained, see the rho_u result):
+#   GEB      g_u = h~_u / mean(h), h~_u = (n_u h_u + m mean(h)) / (n_u + m), beta-binomial posterior mean,
+#            m from the method of moments (users with few events shrink toward policy A)
+#   GL       continuous sufficient statistic: l_u = mean log(N p_v) of the user's training items (static
+#            train frequency), g_u = 1 + (l_u - mean l) * sd(h/mean h) / sd(l)   (same spread as G), >= 0
+#   GEB_gX   g_u = 1 + X * (GEB - 1): gamma curve between A (X=0) and GEB (X=1)
 # If the best omega differs clearly across quartiles and G / AQ beat A, a learned user exponent
 # rho_u (lambda_u * pi0^rho_u * exp(f*)) is worth training. Pass the same arguments as in training.
 import os
@@ -17,11 +24,11 @@ from module.dataset import UserItemTime
 from module.event_history import ItemEventHistory
 from module.debias import build_debias_model
 from module.model import score_all, MODEL_REGISTRY
-from module.utils import parse_args, set_seed, set_device
+from module.utils import parse_args, set_seed, set_device, sampler_tag
 
 
 OMEGAS = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0]
-SCHEMES = ["A", "G", "G2"]
+SCHEMES = ["A", "G", "G2", "GEB", "GL", "GEB_g0.5", "GEB_g1.5", "GEB_g2"]
 N_GROUPS = 4
 KS = [10, 20]
 
@@ -36,8 +43,10 @@ learn_rho = args.learn_rho == "true"
 if learn_rho:
     SCHEMES = SCHEMES + ["R"]
 weight_file = None
-for sampler_tag in (["_exact_rho"] if learn_rho else ["_exact", ""]):
-    run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{sampler_tag}" + (f"_ts{args.time_span}" if is_tisasrec else "")
+neg_tag = sampler_tag(args)
+tags = ["_exact_rho"] if learn_rho else ([neg_tag, ""] if args.neg_sampler == "hawkes" else [neg_tag])
+for tag in tags:
+    run_tag = f"{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{tag}" + (f"_ts{args.time_span}" if is_tisasrec else "")
     candidate = f"{args.weights_path}/{args.dataset}/proposed_{run_tag}_e{args.epochs}_seed{args.seed}.pt"
     if os.path.exists(candidate):
         weight_file = candidate
@@ -91,6 +100,24 @@ edges = np.quantile(h[user_total > 0], np.linspace(0, 1, N_GROUPS + 1)[1:-1])
 group = np.digitize(h, edges)    # 0 = most tail-leaning users
 ratio = h / h_mean
 gains = {"A": np.ones_like(ratio), "G": ratio, "G2": ratio ** 2}
+# beta-binomial shrinkage of h_u (method of moments for the overdispersion rho_bb = 1 / (m + 1))
+obs = user_total > 0
+n_u = np.maximum(user_total, 1).astype(float)
+p_bar = float(np.average(h[obs], weights=n_u[obs]))
+inv_n = float(np.mean(1.0 / n_u[obs]))
+rho_bb = (np.var(h[obs]) - p_bar * (1 - p_bar) * inv_n) / (p_bar * (1 - p_bar) * (1 - inv_n))
+rho_bb = float(np.clip(rho_bb, 1e-4, 1 - 1e-4))
+m_bb = 1.0 / rho_bb - 1.0
+h_eb = (user_total * h + m_bb * h_mean) / (user_total + m_bb)
+gains["GEB"] = h_eb / h_mean
+log_pop = np.log(N * (train_count + 1) / (train_count + 1).sum())
+l_u = np.bincount(dataset.trainUser, weights=log_pop[dataset.trainItem], minlength=dataset.n_user) / n_u
+l_mean = float(np.mean(l_u[obs]))
+l_u = np.where(obs, l_u, l_mean)
+gains["GL"] = np.clip(1 + (l_u - l_mean) * np.std(ratio[obs]) / np.std(l_u[obs]), 0, None)
+for gamma in [0.5, 1.5, 2.0]:
+    gains[f"GEB_g{gamma:g}"] = np.clip(1 + gamma * (gains["GEB"] - 1), 0, None)
+print(f"beta-binomial m = {m_bb:.1f} (median n_u {np.median(user_total[obs]):.0f}), corr(h, l) {np.corrcoef(h[obs], l_u[obs])[0, 1]:.3f}")
 if learn_rho:
     with torch.no_grad():
         rho = model.user_rho(torch.arange(dataset.n_user, device=args.device)).squeeze(-1).cpu().numpy()
@@ -148,6 +175,10 @@ splits = {
     "test": dataset.test_dict,
     "head": dataset.test_head_overall_dict,
     "tail": dataset.test_tail_overall_dict,
+    "head_3d": dataset.test_head_recent_3d_dict,
+    "tail_3d": dataset.test_tail_recent_3d_dict,
+    "head_7d": dataset.test_head_recent_7d_dict,
+    "tail_7d": dataset.test_tail_recent_7d_dict,
 }
 test_events = {name: [(u, i) for u in split for i in split[u]] for name, split in splits.items()}
 
@@ -209,7 +240,8 @@ os.makedirs("./results", exist_ok=True)
 fields = list(rows[0])
 for r in rows:
     fields += [k for k in r if k not in fields]
-with open(f"./results/user_conformity_{args.dataset}_{args.model_name}{'_rho' if learn_rho else ''}_seed{args.seed}.csv", "w", newline="") as f:
+suffix = ("_rho" if learn_rho else "") + ("" if args.neg_sampler == "hawkes" else neg_tag)
+with open(f"./results/user_conformity_{args.dataset}_{args.model_name}{suffix}_seed{args.seed}.csv", "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=fields)
     writer.writeheader()
     writer.writerows(rows)
