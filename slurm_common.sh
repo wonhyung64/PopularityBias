@@ -128,6 +128,7 @@ submit_runner() {
 }
 
 
+# CHUNK runs per SLURM job (default 2, always 2 at a time on 2 GPUs); R3 allows only a few jobs per user
 submit_experiments() {
     local index COUNTER=0
     RUNNER=runner_$$.sh    # separate name per launcher, so two steps can be submitted at once
@@ -141,7 +142,7 @@ submit_experiments() {
         echo "\"$ENV -u ${experiments[$index]} --data-path=$DATADIR\"" >> $RUNNER
         (( COUNTER++ ))
 
-        if [ "$COUNTER" -eq 2 ]; then
+        if [ "$COUNTER" -eq "${CHUNK:-2}" ]; then
             submit_runner
             COUNTER=0
             sleep 1
