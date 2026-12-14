@@ -34,5 +34,6 @@ for seed in "${seeds[@]}"; do
         done
     done
 done
-printf '%s\n' "${experiments[@]}"
+printf "%s\n" "${experiments[@]}"
+[ -n "${PRINT_ONLY:-}" ] && exit 0
 submit_experiments
