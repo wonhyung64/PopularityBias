@@ -134,3 +134,62 @@ for ds in DATASETS:
                 v = v.iloc[0]; vs = f"{v.test_recall_10:.4f} / {v.head_overall_recall_10:.4f} / {v.tail_overall_recall_10:.4f}"
         print(f"| {ds} | {model} | {vs} | {z.test_recall_10:.4f} / {z.head_overall_recall_10:.4f} / {z.tail_overall_recall_10:.4f} | "
               f"{sel.omega} | {sel.test_recall_10:.4f} / {sel.head_overall_recall_10:.4f} / {sel.tail_overall_recall_10:.4f} |")
+
+# 5. matched control: same model and inference, only the training negatives differ (step10)
+SAMPLERS = [("", "Hawkes (proposed)"), ("_negstatic", "static frequency"), ("_neguniform", "uniform")]
+mc = [ds for ds in DATASETS if f"exposure_{ds}_sasrec_neguniform_seed0.csv" in exposure]
+if mc:
+    fig, axes = plt.subplots(1, len(mc), figsize=(5 * len(mc), 4.2), squeeze=False)
+    print("\n### matched control: SASRec seed 0, policy A, omega selected on validation\n")
+    print("| dataset | negatives | selected omega | valid R@10 | test R@10 | head R@10 | tail R@10 | omega=0 test / tail |")
+    print("|---|---|---|---|---|---|---|---|")
+    for ax, ds in zip(axes[0], mc):
+        for i, (tag, label) in enumerate(SAMPLERS):
+            name = f"exposure_{ds}_sasrec{tag}_seed0.csv"
+            if name not in exposure:
+                continue
+            c = curve(exposure[name])
+            ax.plot(c.test_recall_10, c.tail_overall_recall_10, marker="o", ms=4, color=SERIES[i], label=label)
+            sel = c[c.selected == True].iloc[0]; z = c[c.omega == 0].iloc[0]
+            ax.scatter([sel.test_recall_10], [sel.tail_overall_recall_10], s=110, facecolors="none", edgecolors=SERIES[i], linewidths=2, zorder=3)
+            print(f"| {ds} | {label} | {sel.omega} | {sel.valid_recall_10} | {sel.test_recall_10} | {sel.head_overall_recall_10} | "
+                  f"{sel.tail_overall_recall_10} | {z.test_recall_10} / {z.tail_overall_recall_10} |")
+        ax.set_title(f"{ds} SASRec"); ax.set_xlabel("test R@10 (overall)"); ax.set_ylabel("tail R@10")
+    axes[0][0].legend(frameon=False, fontsize=8)
+    fig.suptitle("matched control: only the training negatives change (circle = selected omega)", fontsize=10)
+    fig.tight_layout(); fig.savefig(f"{fig_dir}/matched_control.png", dpi=150); plt.close(fig)
+
+# 6. pop^-alpha baseline: vanilla score + beta * log pop (beta < 0 = popularity penalty), vs ours
+popadj = load("vanilla_popadj_*.csv")
+if popadj:
+    print("\n### pop^-alpha baseline (vanilla + beta * log pop) vs ours, seed 0, R@10 test / head / tail\n")
+    print("| dataset | model | vanilla | best penalty beta<0 | best beta (any sign) | ours, selected omega |")
+    print("|---|---|---|---|---|---|")
+    fmt = lambda r: f"{r.test_recall_10:.4f} / {r.head_overall_recall_10:.4f} / {r.tail_overall_recall_10:.4f}"
+    for ds in DATASETS:
+        for model in MODELS:
+            name = f"vanilla_popadj_{ds}_{model}_seed0.csv"
+            if name not in popadj:
+                continue
+            p = popadj[name]
+            v = p[p.beta == 0].iloc[0]; pen = p[p.selected_penalty == True].iloc[0]; best = p[p.selected == True].iloc[0]
+            ours = "–"
+            if f"exposure_{ds}_{model}_seed0.csv" in exposure:
+                c = curve(exposure[f"exposure_{ds}_{model}_seed0.csv"]); ours = fmt(c[c.selected == True].iloc[0])
+            print(f"| {ds} | {model} | {fmt(v)} | β={pen.beta}: {fmt(pen)} | β={best.beta}: {fmt(best)} | {ours} |")
+    # trade-off figure: ours (omega curve) vs vanilla + beta curve, SASRec and BSARec
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
+    for ax, ds in zip(axes, DATASETS):
+        for i, model in enumerate(["sasrec", "bsarec"]):
+            col = SERIES[MODELS.index(model)]
+            if f"exposure_{ds}_{model}_seed0.csv" in exposure:
+                c = curve(exposure[f"exposure_{ds}_{model}_seed0.csv"])
+                ax.plot(c.test_recall_10, c.tail_overall_recall_10, marker="o", ms=4, color=col, label=f"{model} ours (omega)")
+            name = f"vanilla_popadj_{ds}_{model}_seed0.csv"
+            if name in popadj:
+                p = popadj[name].sort_values("beta")
+                ax.plot(p.test_recall_10, p.tail_overall_recall_10, marker="^", ms=5, ls="--", lw=1.5, color=col, label=f"{model} vanilla + beta log pop")
+        ax.set_title(ds); ax.set_xlabel("test R@10 (overall)"); ax.set_ylabel("tail R@10")
+    axes[0].legend(frameon=False, fontsize=8)
+    fig.suptitle("ours (omega sweep) vs post-hoc popularity correction of vanilla (beta sweep, -4..4)", fontsize=10)
+    fig.tight_layout(); fig.savefig(f"{fig_dir}/popadj_vs_ours.png", dpi=150); plt.close(fig)
