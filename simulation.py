@@ -42,8 +42,9 @@ from module.sampler import make_prior_snapshot, sample_epoch_negatives
 N_USER, N_ITEM, D_TRUE = 800, 200, 16
 T_DAYS, EVENTS_PER_USER = 30.0, 25
 POP_WIDTH, POP_ZIPF_EXP, UTILITY_SCALE = 4.0, 0.8, 3.0
-RECDIM, TAU, BATCH_SIZE, CONTRAST_SIZE, LR = 32, 0.1, 512, 8, 1e-3
-EPOCHS, RESET_INTERVAL, POP_HIST_LEN, TOPK = 30, 5, 1000, 10
+RECDIM, TAU, BATCH_SIZE, CONTRAST_SIZE = 32, 0.1, 512, 8
+LR = 1e-2    # each user has ~20 training events: at 1e-3 an N(0, 1) embedding row barely moves (pilot 12/15)
+EPOCHS, RESET_INTERVAL, POP_HIST_LEN, TOPK = 50, 5, 1000, 10
 METHODS = ["vanilla", "uniform", "static", "hawkes", "oracle"]
 device = "cpu"
 
@@ -222,7 +223,8 @@ def evaluate(model, method, data, true_utility, log_base_pop):
 
 
 def run(task):
-    rho, seed, epochs = task
+    rho, seed, epochs, lr = task
+    globals()["LR"] = lr
     torch.set_num_threads(1)
     rng = np.random.default_rng(1000 * seed + int(round(100 * rho)))
     events, true_utility, log_pi0, log_base_pop = generate_events(rho, rng)
@@ -267,14 +269,16 @@ def main():
     ap.add_argument("--workers", type=int, default=min(32, os.cpu_count() or 1))
     ap.add_argument("--out", type=str, default="results/simulation")
     ap.add_argument("--pilot", action="store_true")
+    ap.add_argument("--lr", type=float, default=LR)
     a = ap.parse_args()
     lo, hi = (int(x) for x in a.seeds.split("-")) if "-" in a.seeds else (int(a.seeds), int(a.seeds))
     seeds = list(range(lo, hi + 1))
     rhos, epochs = a.rhos, a.epochs
+    globals()["LR"] = a.lr
     if a.pilot:
-        rhos, seeds, epochs = [0.0, 1.0], [1, 2], 10
+        rhos, seeds = [0.0, 1.0, 4.0], [1, 2]
     os.makedirs(a.out, exist_ok=True)
-    tasks = [(rho, s, epochs) for rho in rhos for s in seeds]
+    tasks = [(rho, s, epochs, a.lr) for rho in rhos for s in seeds]
     print(f"{len(tasks)} (rho, seed) tasks x {len(METHODS)} methods, {a.workers} workers, {epochs} epochs", flush=True)
     rows = []
     with mp.Pool(a.workers) as pool:
@@ -284,7 +288,7 @@ def main():
             print(f"[{i}/{len(tasks)}] rho={res[0]['rho']} seed={res[0]['seed']}: " +
                   " ".join(f"{m}={r[m]['recall_10']:.3f}/{r[m]['seconds']}s" for m in METHODS), flush=True)
     rows.sort(key=lambda r: (r["rho"], r["seed"], METHODS.index(r["method"])))
-    tag = "pilot" if a.pilot else "sweep"
+    tag = (f"pilot_lr{a.lr}_e{epochs}" if a.pilot else "sweep")
     with open(f"{a.out}/simulation_{tag}.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
     report = significance(rows, rhos, seeds)
