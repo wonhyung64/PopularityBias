@@ -14,6 +14,9 @@
 #   GL       continuous sufficient statistic: l_u = mean log(N p_v) of the user's training items (static
 #            train frequency), g_u = 1 + (l_u - mean l) * sd(h/mean h) / sd(l)   (same spread as G), >= 0
 #   GEB_gX   g_u = 1 + X * (GEB - 1): gamma curve between A (X=0) and GEB (X=1)
+#   GR       event-level: the head share of the user's last 10 history items at the event time, shrunk toward
+#            h~_u with weight M_RECENT, divided by mean(h) (recent history predicts tail targets better than the
+#            long-run share: AUC 0.60-0.73 vs 0.59-0.67, 12/15)
 #   GD / GS  GEB applied only to the dynamic / static part of L = a_v + b_v(t), a_v = log N p_v (train
 #            frequency): f + omega * (a + g_u b) / f + omega * (g_u a + b). eval_absorption.py shows f absorbs
 #            part of a user-specific static slope but not the dynamic one, so GD avoids double counting.
@@ -31,7 +34,8 @@ from module.utils import parse_args, set_seed, set_device, sampler_tag
 
 
 OMEGAS = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0]
-SCHEMES = ["A", "G", "G2", "GEB", "GL", "GEB_g0.5", "GEB_g1.5", "GEB_g2", "GD", "GS"]
+SCHEMES = ["A", "G", "G2", "GEB", "GL", "GEB_g0.5", "GEB_g1.5", "GEB_g2", "GD", "GS", "GR"]
+M_RECENT = 5.0
 N_GROUPS = 4
 KS = [10, 20]
 
@@ -120,6 +124,7 @@ l_u = np.where(obs, l_u, l_mean)
 gains["GL"] = np.clip(1 + (l_u - l_mean) * np.std(ratio[obs]) / np.std(l_u[obs]), 0, None)
 for gamma in [0.5, 1.5, 2.0]:
     gains[f"GEB_g{gamma:g}"] = np.clip(1 + gamma * (gains["GEB"] - 1), 0, None)
+gains["GR"] = gains["GEB"]    # replaced per event in ranks_of
 gains["GD"] = gains["GEB"]
 gains["GS"] = gains["GEB"]
 a_static = torch.tensor(log_pop, dtype=torch.float32, device=args.device)
@@ -151,7 +156,9 @@ def ranks_of(user_item_time):
         intensity = mu + alpha * (torch.exp(-beta * time_delta) * time_mask).sum(-1)
         L = torch.log(N * intensity / intensity.sum())
 
-        g = torch.tensor([gains[s][user] for s in SCHEMES], dtype=torch.float32, device=args.device)
+        recent = hist_item_np[0][hist_item_np[0] != N][-10:]
+        h_recent = (len(recent) * is_head[recent].mean() + M_RECENT * h_eb[user]) / (len(recent) + M_RECENT) if len(recent) else h_eb[user]
+        g = torch.tensor([(h_recent / h_mean) if s == "GR" else gains[s][user] for s in SCHEMES], dtype=torch.float32, device=args.device)
         bonus = g.view(-1, 1) * L.view(1, -1)                                       # [S, N]
         b_dyn = L - a_static
         for s_name, part in (("GD", "dynamic"), ("GS", "static")):
