@@ -52,21 +52,21 @@ proposed_experiments() {
 read -r -d '' SLURM_SCRIPT<<'EOF'
 #!/bin/bash
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=2
+#SBATCH --ntasks-per-node=1
 #SBATCH --partition=gpu1,gpu2,gpu3,gpu4,gpu5
 ##
 #SBATCH --job-name=PopBias
 #SBATCH -o logs/s_%j.out
 #SBATCH -e logs/s_%j.err
 ##
-#SBATCH --gres=gpu:2
+#SBATCH --gres=gpu:1
 
 hostname
 date
 check_jobs() {
     jobs -r | wc -l
 }
-MAX_JOBS=2
+MAX_JOBS=1
 COUNTER=0
 experiments=(
 
@@ -81,7 +81,7 @@ for index in ${!experiments[*]}; do
         sleep 1m
     done
 
-    GPU_ID=$(( COUNTER % 2 ))
+    GPU_ID=$(( COUNTER % 1 ))
     export CUDA_VISIBLE_DEVICES=$GPU_ID
 
     # each run also gets its own log file, whose first line is the command
@@ -133,7 +133,7 @@ submit_experiments() {
         echo "\"$ENV -u ${experiments[$index]} --data-path=$DATADIR\"" >> $RUNNER
         (( COUNTER++ ))
 
-        if [ "$COUNTER" -eq 2 ]; then
+        if [ "$COUNTER" -eq 1 ]; then
             submit_runner
             COUNTER=0
             sleep 1

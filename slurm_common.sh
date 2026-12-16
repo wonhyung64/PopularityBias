@@ -1,6 +1,6 @@
 #!/bin/bash
 # Shared by step1_*.sh, step2_*.sh and step3_*.sh: hyperparameters, the list of proposed runs,
-# and submit_experiments, which packs `experiments` into SLURM jobs of 2 runs on 2 GPUs.
+# and submit_experiments, which submits every entry of `experiments` as its own SLURM job on one GPU.
 
 ENV=$HOME/anaconda3/envs/openmmlab/bin/python3    # same layout on gate1/gate2 and R3
 DATADIR=./data
@@ -12,8 +12,10 @@ KUAIRAND_TIME_SPANS=(2048)
 # R3 differs from gate1/gate2: one partition "gpu", a 1-hour default time limit and enforced
 # CPU/memory limits. These options override the #SBATCH lines in SLURM_SCRIPT.
 SBATCH_ARGS=()
+MAX_SUBMIT=20    # jobs per user that may be queued or running at once (gate2)
 if sinfo -h -o %R | grep -qx gpu; then
     SBATCH_ARGS=(--partition=gpu --time=3-00:00:00 --cpus-per-task=4 --mem=64G)
+    MAX_SUBMIT=4
 elif [ -n "${PARTITION:-}" ]; then
     # gate2: override the default partition list (gpu1-gpu5, any free GPU), e.g. PARTITION=gpu2,gpu6
     SBATCH_ARGS=(--partition=$PARTITION)
@@ -108,8 +110,8 @@ EOF
 
 
 submit_runner() {
-    # PARALLEL runs at once on PARALLEL GPUs per job (default 2)
-    local P=${PARALLEL:-2}
+    # PARALLEL runs at once on PARALLEL GPUs per job (default 1)
+    local P=${PARALLEL:-1}
     local executer=${EXECUTER//'COUNTER % 2'/"COUNTER % $P"}
     sed -i.bak -e "s/^MAX_JOBS=2$/MAX_JOBS=$P/" -e "s/^#SBATCH --gres=gpu:2$/#SBATCH --gres=gpu:$P/" \
         -e "s/^#SBATCH --ntasks-per-node=2$/#SBATCH --ntasks-per-node=$P/" $RUNNER && rm -f $RUNNER.bak
@@ -119,8 +121,8 @@ submit_runner() {
     while true; do
         JOB_COUNT=$(squeue -h -u "$USER" | wc -l)
 
-        if [ "$JOB_COUNT" -ge 20 ]; then
-            echo "Max jobs (20) running. Waiting..."
+        if [ "$JOB_COUNT" -ge "$MAX_SUBMIT" ]; then
+            echo "Max jobs ($MAX_SUBMIT) running. Waiting..."
             sleep 1m
         else
             echo "Job count is $JOB_COUNT, submitting new jobs..."
@@ -133,7 +135,8 @@ submit_runner() {
 }
 
 
-# CHUNK runs per SLURM job (default 2, always 2 at a time on 2 GPUs); R3 allows only a few jobs per user
+# One experiment per SLURM job on one GPU (user rule, 2026-12-16): independent runs go in parallel jobs, never
+# one after another inside a job. CHUNK / PARALLEL override this only when explicitly asked for.
 submit_experiments() {
     local index COUNTER=0
     RUNNER=runner_$$.sh    # separate name per launcher, so two steps can be submitted at once
@@ -147,7 +150,7 @@ submit_experiments() {
         echo "\"$ENV -u ${experiments[$index]} --data-path=$DATADIR\"" >> $RUNNER
         (( COUNTER++ ))
 
-        if [ "$COUNTER" -eq "${CHUNK:-2}" ]; then
+        if [ "$COUNTER" -eq "${CHUNK:-1}" ]; then
             submit_runner
             COUNTER=0
             sleep 1
