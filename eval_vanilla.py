@@ -36,7 +36,8 @@ elif args.model_name in ("bsarec", "fearec"):
     ckpt_name = f"{args.model_name}_fixed"
 else:
     ckpt_name = args.model_name
-weight_file = f"{args.weights_path}/{args.dataset}/backbone_{ckpt_name}_e{args.epochs}_seed{args.seed}.pt"
+sub = "" if args.vanilla_source == "here" else f"/from_{args.vanilla_source}"
+weight_file = f"{args.weights_path}/{args.dataset}{sub}/backbone_{ckpt_name}_e{args.epochs}_seed{args.seed}.pt"
 checkpoint = torch.load(weight_file, map_location=args.device)
 print(f"MODEL LOADED! {weight_file}")
 
@@ -109,7 +110,7 @@ valid = metrics(valid_ranks, list(dataset.valid_user_item_time))
 test = {name: metrics(test_ranks, [(u, i) for u in split for i in split[u]]) for name, split in splits.items()}
 rows = []
 for b, beta in enumerate(BETAS):
-    row = {"dataset": args.dataset, "model": args.model_name, "seed": args.seed, "beta": beta,
+    row = {"dataset": args.dataset, "model": args.model_name, "seed": args.seed, "source": args.vanilla_source, "beta": beta,
            **{f"valid_{m}": round(float(v[b]), 4) for m, v in valid.items()}}
     for name, res in test.items():
         row.update({f"{name}_{m}": round(float(v[b]), 4) for m, v in res.items()})
@@ -125,11 +126,12 @@ print("best beta", best["beta"], best["test_recall_10"], best["tail_overall_reca
 
 os.makedirs("./results", exist_ok=True)
 plain = {k: v for k, v in rows[B0].items() if k not in ("beta", "selected", "selected_penalty")}
-with open(f"./results/vanilla_{args.dataset}_{args.model_name}_seed{args.seed}.csv", "w", newline="") as f:
+tag = "" if args.vanilla_source == "here" else f"_from_{args.vanilla_source}"
+with open(f"./results/vanilla_{args.dataset}_{args.model_name}{tag}_seed{args.seed}.csv", "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=list(plain))
     writer.writeheader()
     writer.writerow(plain)
-with open(f"./results/vanilla_popadj_{args.dataset}_{args.model_name}_seed{args.seed}.csv", "w", newline="") as f:
+with open(f"./results/vanilla_popadj_{args.dataset}_{args.model_name}{tag}_seed{args.seed}.csv", "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=list(rows[0]))
     writer.writeheader()
     writer.writerows(rows)

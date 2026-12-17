@@ -53,6 +53,9 @@ def parse_args():
     # negatives of the density-ratio loss (matched control, debiased_seq_rec.py only): hawkes = pi_hat(v|t)
     # (the proposed method), uniform = 1/N, static = train frequency. Everything else (the Hawkes
     # popularity model, its loss, the score and the inference-time omega * log pi_hat) is unchanged.
+    # where a vanilla checkpoint comes from (eval_vanilla.py): "here" = trained by this repo (weights/{dataset}/),
+    # "ldr_rec_anova" = copied from ~/Github/ldr_rec_anova/weights (weights/{dataset}/from_ldr_rec_anova/)
+    parser.add_argument('--vanilla-source', type=str, default="here", choices=["here", "ldr_rec_anova"])
     parser.add_argument('--neg-sampler', type=str, default="hawkes", choices=["hawkes", "uniform", "static"])
 
 

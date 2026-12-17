@@ -9,6 +9,10 @@ read -r -a seeds <<< "${RUN_SEEDS:-0}"
 read -r -a datasets <<< "${RUN_DATASETS:-kuairand micro_video ml-1m}"
 read -r -a run_models <<< "${RUN_MODELS:-mf grurec sasrec tisasrec fearec bsarec}"
 MODE=${MODE:-eval}
+# VANILLA_SOURCE=ldr_rec_anova evaluates the checkpoints copied from ~/Github/ldr_rec_anova/weights, kept apart in
+# weights/{dataset}/from_ldr_rec_anova/ (results get a _from_ldr_rec_anova suffix); default: trained by this repo
+SOURCE=${VANILLA_SOURCE:-here}
+SUB=""; [ "$SOURCE" != here ] && SUB="/from_$SOURCE"
 
 cd "$(dirname "$0")" || exit 1
 source ./slurm_common.sh
@@ -29,11 +33,11 @@ for seed in "${seeds[@]}"; do
                 bsarec)   script=seq_rec.py;          ckpt=bsarec_fixed;       extra="$ATTN $bsarec" ;;
                 tisasrec) script=seq_rec_tisasrec.py; ckpt=tisasrec_ts${time_spans[0]}; extra="$ATTN --time-span=${time_spans[0]}" ;;
             esac
-            exists=0; [ -f "weights/$dataset/backbone_${ckpt}_e500_seed${seed}.pt" ] && exists=1
-            if [ "$MODE" = train ] && [ $exists -eq 0 ]; then
+            exists=0; [ -f "weights/$dataset$SUB/backbone_${ckpt}_e500_seed${seed}.pt" ] && exists=1
+            if [ "$MODE" = train ] && [ "$SOURCE" = here ] && [ $exists -eq 0 ]; then
                 experiments+=("./$script --model-name=$model $args $extra")
             elif [ "$MODE" = eval ] && [ $exists -eq 1 ]; then
-                experiments+=("./eval_vanilla.py --model-name=$model $args $extra")
+                experiments+=("./eval_vanilla.py --model-name=$model $args $extra --vanilla-source=$SOURCE")
             fi
         done
     done
