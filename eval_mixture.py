@@ -21,7 +21,7 @@ from module.model import score_all, MODEL_REGISTRY
 from module.utils import parse_args, set_seed, set_device
 
 OMEGAS = [0.5, 1.0, 1.5, 2.0]
-PHIS = [0.5, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0]
+PHIS = [0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 0.9, 1.0]
 SLOTS = [0, 1, 2, 3, 5]
 K = 10
 
