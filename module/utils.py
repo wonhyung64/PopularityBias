@@ -48,6 +48,12 @@ def parse_args():
     parser.add_argument('--eta', type=float, default=0.5)
     # number of most recent past events per item that enter the Hawkes intensity
     parser.add_argument('--pop-hist-len', type=int, default=1000)
+    # popularity model behind the negatives and the inference score: hawkes (proposed), static = training
+    # frequency, window = frequency in the last --pop-window time units before t (module/count_popularity.py)
+    parser.add_argument('--pop-model', type=str, default="hawkes", choices=["hawkes", "static", "window"])
+    parser.add_argument('--pop-window', type=float, default=3.0)
+    # pseudo-count per item of the window model (1e-9 = the paper's definition)
+    parser.add_argument('--pop-smooth', type=float, default=1e-9)
     # learn a per-user popularity exponent rho_u: lambda_uv = lambda_u * pi0(v|t)^rho_u * exp(f*)
     parser.add_argument('--learn-rho', type=str, default="false")
     # negatives of the density-ratio loss (matched control, debiased_seq_rec.py only): hawkes = pi_hat(v|t)
@@ -92,7 +98,14 @@ def get_epoch(path):
     return int(match.group(1)) if match else -1
 
 
+def window_tag(args):
+    """window3 = 3 time units with the default smoothing, window3s1 = pseudo-count 1"""
+    return f"window{args.pop_window:g}" + ("" if args.pop_smooth == 1e-9 else f"s{args.pop_smooth:g}")
+
+
 def sampler_tag(args):
     """checkpoint tag of the negative sampler: _exact (Hawkes, the proposed method) or _neg<name> (matched control)"""
+    if getattr(args, "pop_model", "hawkes") != "hawkes":
+        return "_pop" + (window_tag(args) if args.pop_model == "window" else args.pop_model)
     neg_sampler = getattr(args, "neg_sampler", "hawkes")
     return "_exact" if neg_sampler == "hawkes" else f"_neg{neg_sampler}"

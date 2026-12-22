@@ -14,8 +14,9 @@ from module.dataset import UserItemTime
 from module.event_history import ItemEventHistory
 from module.procedure import computeTopNAccuracy
 from module.debias import build_debias_model
+from module.count_popularity import build_count_popularity, save_popmodel_results
 from module.model import score_pair, score_all, MODEL_REGISTRY
-from module.utils import parse_args, set_seed, set_device, get_epoch, WANDB_PROJECT
+from module.utils import parse_args, set_seed, set_device, get_epoch, sampler_tag, WANDB_PROJECT
 from module.sampler import make_prior_snapshot, sample_epoch_negatives
 
 
@@ -49,6 +50,10 @@ if wandb_login:
 dataset = UserItemTime(args.data_path, args.dataset, args.time_unit, args.max_seq_len)
 # past events of any item at any query time, for the Hawkes intensity
 history = ItemEventHistory(dataset.user_interactions, dataset.m_item, args.pop_hist_len, args.device)
+# None = Hawkes; otherwise a parameter-free popularity model that replaces it everywhere
+count_pop = build_count_popularity(args, dataset)
+if args.neg_sampler != "hawkes":
+    raise ValueError("--neg-sampler is only supported by debiased_seq_rec.py")
 
 mini_batch = args.batch_size // args.contrast_size
 batch_num = dataset.trainDataSize // mini_batch + 1
@@ -92,7 +97,7 @@ hawkes_optimizer = torch.optim.Adam(
 
 
 save_dir = Path(args.save_path)
-pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact_ts{args.time_span}_e???_seed{args.seed}.pt"
+pattern = f"proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{sampler_tag(args)}_ts{args.time_span}_e???_seed{args.seed}.pt"
 matched_files = sorted(save_dir.glob(pattern))
 if len(matched_files) > 0:
     recent_file = max(matched_files, key=get_epoch)
@@ -106,14 +111,23 @@ if len(matched_files) > 0:
 
 #%%
 dataset.get_pair_item_uniform(k=args.contrast_size-1)
-snapshot = make_prior_snapshot(model)
-hot_negs = sample_epoch_negatives(
-    snapshot=snapshot,
-    train_events=dataset.train_hot_events,
-    num_items=dataset.m_item,
-    num_negatives=args.contrast_size-1,
-    history_events=dataset.all_events,
-)
+
+
+def epoch_negatives():
+    # negatives of the density-ratio loss, drawn from the current popularity model
+    if count_pop is not None:
+        return count_pop.sample(dataset.hot_event_time_list, dataset.hot_item_list, args.contrast_size-1)
+    snapshot = make_prior_snapshot(model)
+    return sample_epoch_negatives(
+        snapshot=snapshot,
+        train_events=dataset.train_hot_events,
+        num_items=dataset.m_item,
+        num_negatives=args.contrast_size-1,
+        history_events=dataset.all_events,
+    )
+
+
+hot_negs = epoch_negatives()
 
 
 while epoch < args.epochs:
@@ -147,6 +161,9 @@ while epoch < args.epochs:
         user_loss.backward()
         utility_optimizer.step()
 
+
+        if count_pop is not None:
+            continue    # nothing to fit: no popularity loss
 
         """ITEM"""
         cold_sample_idx = cold_idxs[cold_mini_batch*idx : (idx + 1)*cold_mini_batch]
@@ -186,19 +203,12 @@ while epoch < args.epochs:
             "utility_optimizer_state_dict": utility_optimizer.state_dict(),
             "hawkes_optimizer_state_dict": hawkes_optimizer.state_dict(),
             "loss": epoch_user_loss,
-        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}_exact_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
+        }, f"{args.save_path}/proposed_{args.model_name}_tau{args.tau}_h{args.pop_hist_len}{sampler_tag(args)}_ts{args.time_span}_e{epoch}_seed{args.seed}.pt")
 
 
     if epoch % args.pair_reset_interval == 0:
         print("Reset negative users")
-        snapshot = make_prior_snapshot(model)
-        hot_negs = sample_epoch_negatives(
-            snapshot=snapshot,
-            train_events=dataset.train_hot_events,
-            num_items=dataset.m_item,
-            num_negatives=args.contrast_size-1,
-            history_events=dataset.all_events,
-        )
+        hot_negs = epoch_negatives()
 
 
 if epoch % args.evaluate_interval == 0:
@@ -228,6 +238,8 @@ if epoch % args.evaluate_interval == 0:
 
         item_logits = torch.concat(item_logits_list)
         item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
+        if count_pop is not None:
+            item_log_prob = count_pop.log_prob(pos_time_val)
         pred = (item_log_prob * args.eta + resid * (1-args.eta)).cpu()
 
         exclude_items = list(dataset._allPos[user])
@@ -276,6 +288,8 @@ for (user, item), pos_time_val in dataset.test_user_item_time.items():
 
     item_logits = torch.concat(item_logits_list)
     item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
+    if count_pop is not None:
+        item_log_prob = count_pop.log_prob(pos_time_val)
     pred = (item_log_prob * args.eta + resid * (1-args.eta)).cpu()
 
     exclude_items = list(dataset._allPos[user])
@@ -285,6 +299,7 @@ for (user, item), pos_time_val in dataset.test_user_item_time.items():
     gt_list.append([item])
 
 test_results = computeTopNAccuracy(gt_list, pred_list, args.topks)
+all_results = {"test": test_results}
 
 print(dict(zip([f"test_precision_{k}_{epoch}" for k in args.topks], test_results[0])))
 print(dict(zip([f"test_recall_{k}_{epoch}" for k in args.topks], test_results[1])))
@@ -338,6 +353,8 @@ if args.debiased_eval == "true":
 
             item_logits = torch.concat(item_logits_list)
             item_log_prob = torch.log(item_logits + 1e-12) - torch.log(item_logits.sum() + 1e-12)
+            if count_pop is not None:
+                item_log_prob = count_pop.log_prob(pos_time_val)
             pred = (item_log_prob * args.eta + resid * (1-args.eta)).cpu()
 
             exclude_items = list(dataset._allPos[user])
@@ -347,6 +364,7 @@ if args.debiased_eval == "true":
             gt_list.append([item])
 
         test_results = computeTopNAccuracy(gt_list, pred_list, args.topks)
+        all_results[split_name] = test_results
 
         print(dict(zip([f"test_{split_name}_precision_{k}_{epoch}" for k in args.topks], test_results[0])))
         print(dict(zip([f"test_{split_name}_recall_{k}_{epoch}" for k in args.topks], test_results[1])))
@@ -359,6 +377,8 @@ if args.debiased_eval == "true":
             wandb_var.log(dict(zip([f"test_{split_name}_ndcg_{k}_{epoch}" for k in args.topks], test_results[2])))
             wandb_var.log(dict(zip([f"test_{split_name}_mrr_{k}_{epoch}" for k in args.topks], test_results[3])))
 
+
+save_popmodel_results(args, epoch, all_results)
 
 if wandb_login:
     wandb_var.finish()
