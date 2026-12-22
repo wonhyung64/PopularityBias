@@ -12,6 +12,8 @@ class CountPopularity:
       static   pi(v)   ∝ number of training interactions of v (no time dependence)
       window   pi(v|t) ∝ number of interactions of v in [t - window, t) + smooth, over all observed events
                strictly before t (the same history the Hawkes intensity sees)
+      uniform  pi(v) = 1/N: no popularity in training or inference. The 2x2 ablation (step 13) uses it as the
+               cosine/tau model without popularity-aware negatives; negatives are refreshed as for the others
     window is in args.time_unit (days by default); smooth is 1e-9 there, i.e. items without a recent event
     are practically excluded (larger --pop-smooth values soften this). Negatives equal to the positive are redrawn, as in
     sample_epoch_negatives.
@@ -26,6 +28,8 @@ class CountPopularity:
             count = np.bincount(dataset.trainItem, minlength=self.num_items).astype(np.float64)
             self.p = count / count.sum()
             self.static_log_prob = torch.tensor(np.log(self.p + 1e-12), dtype=torch.float32, device=device)
+        elif kind == "uniform":
+            self.uniform_log_prob = torch.full((self.num_items,), -float(np.log(self.num_items)), device=device)
         elif kind == "window":
             # all_events is sorted by time, so the events of any window are one contiguous slice
             self.items = np.array([v for (v, _) in dataset.all_events], dtype=np.int64)
@@ -40,6 +44,8 @@ class CountPopularity:
         shape = (len(event_times), k)
         if self.kind == "static":
             return np.random.choice(self.num_items, size=shape, p=self.p)
+        if self.kind == "uniform":
+            return np.random.randint(0, self.num_items, size=shape)
         # mixture: a uniform event of the window (∝ counts) or, with the smoothing mass, a uniform item
         lo, hi = self._bounds(event_times)
         n = (hi - lo)[:, None]
@@ -70,6 +76,8 @@ class CountPopularity:
         """log pi(v|t) of every item, [num_items]"""
         if self.kind == "static":
             return self.static_log_prob
+        if self.kind == "uniform":
+            return self.uniform_log_prob
         lo, hi = self._bounds(t)
         count = np.bincount(self.items[lo:hi], minlength=self.num_items) + self.smooth
         return torch.tensor(np.log(count / count.sum()), dtype=torch.float32, device=self.device)

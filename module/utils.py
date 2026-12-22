@@ -49,8 +49,9 @@ def parse_args():
     # number of most recent past events per item that enter the Hawkes intensity
     parser.add_argument('--pop-hist-len', type=int, default=1000)
     # popularity model behind the negatives and the inference score: hawkes (proposed), static = training
-    # frequency, window = frequency in the last --pop-window time units before t (module/count_popularity.py)
-    parser.add_argument('--pop-model', type=str, default="hawkes", choices=["hawkes", "static", "window"])
+    # frequency, window = frequency in the last --pop-window time units before t, uniform = no popularity at all
+    # (module/count_popularity.py)
+    parser.add_argument('--pop-model', type=str, default="hawkes", choices=["hawkes", "static", "window", "uniform"])
     parser.add_argument('--pop-window', type=float, default=3.0)
     # pseudo-count per item of the window model (1e-9 = the paper's definition)
     parser.add_argument('--pop-smooth', type=float, default=1e-9)
