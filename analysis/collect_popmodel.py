@@ -37,6 +37,7 @@ for d in DATASETS:
     for r in csv.DictReader(open(f"results/mark_nll_{d}.csv")):
         nll[r["estimator"], d, r["run"]] = f"{float(r['test_nll']):.4f}"
 for (pop, d, m, s), r in runs.items():
+    pop = "window3_pseudo0.3 (valid-selected)" if pop == "window3s0.3" else pop    # name in mark_nll_*.csv
     r["test_nll"] = nll[pop, d, f"{m}_seed{s}" if pop == "hawkes" else "-"]
 
 os.makedirs(out, exist_ok=True)
